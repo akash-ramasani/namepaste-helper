@@ -6,6 +6,11 @@ const previewEl = document.getElementById("preview");
 const statusPill = document.getElementById("statusPill");
 const copyBtn = document.getElementById("copyFromPopup");
 const refreshBtn = document.getElementById("refresh");
+const batchStartBtn = document.getElementById("batchStart");
+const batchStopBtn = document.getElementById("batchStop");
+const listStartBtn = document.getElementById("listStart");
+const listStopBtn = document.getElementById("listStop");
+const listPagesEl = document.getElementById("listPages");
 
 let isEditingTemplate = false;
 
@@ -193,10 +198,107 @@ copyBtn.addEventListener("click", async () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) loadPreviewOnly();
+  if (!document.hidden) {
+    loadPreviewOnly();
+    refreshBatchStatus();
+    refreshListBatchStatus();
+  }
 });
 
-window.addEventListener("focus", loadPreviewOnly);
+window.addEventListener("focus", () => {
+  loadPreviewOnly();
+  refreshBatchStatus();
+  refreshListBatchStatus();
+});
+
+function sendBg(msg) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(msg, (res) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, reason: "no_receiver", error: chrome.runtime.lastError.message });
+          return;
+        }
+        resolve(res || { ok: false, reason: "no_response" });
+      });
+    } catch (e) {
+      resolve({ ok: false, reason: "exception", error: String(e) });
+    }
+  });
+}
+
+async function refreshBatchStatus() {
+  const res = await sendBg({ type: "NAMEPASTE_BATCH_STATUS" });
+  if (res && res.ok) {
+    if (res.running) {
+      setStatus("Batch running");
+      batchStartBtn.disabled = true;
+      batchStopBtn.disabled = false;
+    } else {
+      batchStartBtn.disabled = false;
+      batchStopBtn.disabled = true;
+    }
+  }
+}
+
+batchStartBtn.addEventListener("click", async () => {
+  setStatus("Starting batch...");
+  const res = await sendBg({ type: "NAMEPASTE_BATCH_START" });
+  if (res && res.ok) {
+    setStatus("Batch running");
+    batchStartBtn.disabled = true;
+    batchStopBtn.disabled = false;
+    window.close();
+  } else {
+    setStatus(res?.reason === "not_linkedin_profile" ? "Open a profile" : "Start failed");
+  }
+});
+
+batchStopBtn.addEventListener("click", async () => {
+  setStatus("Stopping...");
+  await sendBg({ type: "NAMEPASTE_BATCH_STOP" });
+  setStatus("Stopped");
+  batchStartBtn.disabled = false;
+  batchStopBtn.disabled = true;
+});
+
+async function refreshListBatchStatus() {
+  const res = await sendBg({ type: "NAMEPASTE_LISTBATCH_STATUS" });
+  if (res && res.ok) {
+    if (res.running) {
+      listStartBtn.disabled = true;
+      listStopBtn.disabled = false;
+      setStatus(`List: page ${res.currentPage}, ${res.pagesRemaining} left`);
+    } else {
+      listStartBtn.disabled = false;
+      listStopBtn.disabled = true;
+    }
+  }
+}
+
+listStartBtn.addEventListener("click", async () => {
+  const pages = Math.max(1, Math.min(100, parseInt(listPagesEl.value, 10) || 10));
+  setStatus("Starting list batch...");
+  const res = await sendBg({ type: "NAMEPASTE_LISTBATCH_START", pages });
+  if (res && res.ok) {
+    setStatus(`List batch: ${res.pages} pages`);
+    listStartBtn.disabled = true;
+    listStopBtn.disabled = false;
+    window.close();
+  } else {
+    setStatus(res?.reason === "not_search_people_page" ? "Open People search" : "Start failed");
+  }
+});
+
+listStopBtn.addEventListener("click", async () => {
+  setStatus("Stopping list...");
+  await sendBg({ type: "NAMEPASTE_LISTBATCH_STOP" });
+  setStatus("List stopped");
+  listStartBtn.disabled = false;
+  listStopBtn.disabled = true;
+});
 
 loadSettingsOnce();
 loadPreviewOnly();
+refreshBatchStatus();
+refreshListBatchStatus();

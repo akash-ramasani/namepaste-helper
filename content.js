@@ -279,13 +279,26 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       return out;
     }
 
+    function nameFromTitle() {
+      let title = norm(document.title);
+      if (!title) return "";
+      title = title.replace(/^\(\d+\+?\)\s*/, "");
+      if (title.includes("|")) title = norm(title.split("|")[0]);
+      title = title.replace(/\s*[-–—]\s*LinkedIn.*$/i, "").trim();
+      return title;
+    }
+
     function getProfileName() {
       const selectors = [
         "main h1",
         "[role='main'] h1",
         ".pv-text-details__left-panel h1",
-        ".ph5 h1"
+        ".ph5 h1",
+        "main h2",
+        "[role='main'] h2"
       ];
+
+      const titleName = low(nameFromTitle());
 
       for (const sel of selectors) {
         const els = queryAllDeep(sel).filter(isVisible);
@@ -293,17 +306,27 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
           const txt = norm(el.textContent);
           if (!txt) continue;
           if (txt.length < 2 || txt.length > 120) continue;
+          if (titleName) {
+            const lo = low(txt);
+            if (!(lo === titleName || lo.includes(titleName) || titleName.includes(lo))) continue;
+          }
           return txt;
         }
       }
 
-      const title = norm(document.title);
-      if (title.includes("|")) {
-        const name = norm(title.split("|")[0]);
-        if (name) return name;
-      }
+      return nameFromTitle();
+    }
 
-      return "";
+    function findProfileNameElement() {
+      const titleName = low(nameFromTitle());
+      if (!titleName) return null;
+
+      const headings = queryAllDeep("main h1, main h2, [role='main'] h1, [role='main'] h2").filter(isVisible);
+      for (const el of headings) {
+        const lo = low(el.textContent);
+        if (lo === titleName || lo.includes(titleName) || titleName.includes(lo)) return el;
+      }
+      return null;
     }
 
     function firstNameFromFull(fullName) {
@@ -324,6 +347,23 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
     }
 
     function getPrimaryProfileSection() {
+      const nameEl = findProfileNameElement();
+      if (nameEl) {
+        let cur = nameEl;
+        let best = null;
+        while (cur && cur !== document.body) {
+          if (cur instanceof Element) {
+            const tag = cur.tagName?.toLowerCase();
+            if (tag === "section" || tag === "main" || tag === "article") {
+              best = cur;
+              if (tag === "section") break;
+            }
+          }
+          cur = cur.parentNode;
+        }
+        if (best) return best;
+      }
+
       const candidates = queryAllDeep("main section, .pv-top-card, .artdeco-card").filter(isVisible);
       const profileName = low(getProfileName());
 
@@ -343,6 +383,8 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         if (text.includes("about")) score -= 80;
         if (text.includes("activity")) score -= 80;
         if (text.includes("featured")) score -= 120;
+        if (text.includes("people similar")) score -= 200;
+        if (text.includes("people you may know")) score -= 200;
         if (rect.top >= -100 && rect.top < 500) score += 50;
 
         if (score > bestScore) {
@@ -363,16 +405,19 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       const aria = getAria(el);
       const href = low(el.getAttribute?.("href") || "");
 
+      const connectWord = /\bconnect\b/;
+      const inviteWord = /\binvite\b/;
+
       const positive =
-        text === "connect" ||
-        text.startsWith("connect") ||
-        text.includes("connect") ||
-        text.includes("invite") ||
-        aria.includes("connect") ||
-        aria.includes("invite") ||
+        connectWord.test(text) ||
+        inviteWord.test(text) ||
+        connectWord.test(aria) ||
+        inviteWord.test(aria) ||
         href.includes("/preload/custom-invite/");
 
       const negative =
+        text.includes("mutual") ||
+        text.includes("connection") ||
         text.includes("message") ||
         text.includes("follow") ||
         text.includes("remove") ||
@@ -380,6 +425,7 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         text.includes("accept") ||
         text.includes("send without a note") ||
         text.includes("add a note") ||
+        aria.includes("mutual") ||
         aria.includes("message") ||
         aria.includes("follow");
 
@@ -401,10 +447,27 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
 
     function findDirectConnectButton() {
       const section = getPrimaryProfileSection();
-      const roots = [section, document].filter(Boolean);
+      const fullName = norm(getProfileName());
+      const exactAria = fullName ? `Invite ${fullName} to connect`.toLowerCase() : "";
 
-      for (const root of roots) {
-        const candidates = getClickableCandidates(root);
+      if (exactAria) {
+        const allInvites = queryAllDeep(
+          'a[aria-label^="Invite "], button[aria-label^="Invite "]'
+        ).filter(isVisible);
+
+        for (const el of allInvites) {
+          if (getAria(el) !== exactAria) continue;
+          if (section && !section.contains(el)) continue;
+          return el;
+        }
+
+        for (const el of allInvites) {
+          if (getAria(el) === exactAria) return el;
+        }
+      }
+
+      if (section) {
+        const candidates = getClickableCandidates(section);
         for (const el of candidates) {
           if (isConnectElement(el)) return el;
         }
@@ -415,13 +478,14 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
 
     function findMoreButton() {
       const section = getPrimaryProfileSection();
-      const roots = [section, document].filter(Boolean);
+      if (!section) return null;
 
-      for (const root of roots) {
-        const candidates = getClickableCandidates(root);
-        for (const el of candidates) {
-          if (isMoreElement(el)) return el;
-        }
+      const exact = queryAllDeep('button[aria-label="More"]', section).filter(isVisible);
+      if (exact.length) return exact[0];
+
+      const candidates = getClickableCandidates(section);
+      for (const el of candidates) {
+        if (isMoreElement(el)) return el;
       }
 
       return null;
@@ -437,17 +501,23 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       if (!menu) return null;
 
       const items = getClickableCandidates(menu);
+      const connectWord = /\bconnect\b/;
 
       for (const el of items) {
         const text = getText(el);
         const aria = getAria(el);
         const href = low(el.getAttribute?.("href") || "");
 
+        const negative =
+          text.includes("mutual") ||
+          text.includes("connection") ||
+          aria.includes("mutual");
+        if (negative) continue;
+
         if (
           href.includes("/preload/custom-invite/") ||
-          text === "connect" ||
-          text.includes("connect") ||
-          aria.includes("connect") ||
+          connectWord.test(text) ||
+          connectWord.test(aria) ||
           aria.includes("invite")
         ) {
           return el;
@@ -500,6 +570,48 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       for (const sel of selectors) {
         const nodes = queryAllDeep(sel, root).filter(isVisible);
         if (nodes.length) return nodes[0];
+      }
+
+      return null;
+    }
+
+    function findSendInviteButton() {
+      const root = findInviteModalRoot();
+      if (!root) return null;
+
+      const selectors = [
+        '.artdeco-modal__actionbar button[aria-label="Send invitation"]',
+        '.artdeco-modal__actionbar button[aria-label="Send now"]',
+        '.artdeco-modal__actionbar button[aria-label="Send"]',
+        'button[aria-label="Send invitation"]',
+        'button[aria-label="Send now"]',
+        'button[aria-label="Send"]'
+      ];
+
+      for (const sel of selectors) {
+        const nodes = queryAllDeep(sel, root).filter(isVisible);
+        for (const el of nodes) {
+          if (el.disabled) continue;
+          return el;
+        }
+      }
+
+      const buttons = queryAllDeep('.artdeco-modal__actionbar button, button', root).filter(isVisible);
+      for (const el of buttons) {
+        if (el.disabled) continue;
+        const text = getText(el);
+        const aria = getAria(el);
+        if (text.includes("send without")) continue;
+        if (
+          text === "send" ||
+          text === "send invitation" ||
+          text === "send now" ||
+          aria === "send" ||
+          aria === "send invitation" ||
+          aria === "send now"
+        ) {
+          return el;
+        }
       }
 
       return null;
@@ -679,6 +791,45 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       return pasteMessage(message);
     }
 
+    async function clickSendAfterPaste() {
+      const sendBtn = await waitFor(
+        () => {
+          const b = findSendInviteButton();
+          return b && !b.disabled ? b : null;
+        },
+        "send-invite-button",
+        5000,
+        150
+      );
+
+      if (!sendBtn) return false;
+      clickLikeUser(sendBtn, "send-invite");
+      return true;
+    }
+
+    async function runBatchStep() {
+      const fullName = await waitFor(() => getProfileName(), "profile-name", 15000, 250);
+      if (!fullName) {
+        return { ok: false, reason: "no_profile_name" };
+      }
+
+      const built = await generateMessageFromStorage();
+      if (!built) return { ok: false, reason: "no_message" };
+
+      await copyToClipboard(built.message);
+
+      const pasted = await runFlow(built.message);
+      if (!pasted) return { ok: false, reason: "paste_failed" };
+
+      await sleep(400);
+
+      const sent = await clickSendAfterPaste();
+      if (!sent) return { ok: false, reason: "send_button_not_found" };
+
+      await sleep(800);
+      return { ok: true };
+    }
+
     function shouldShowButton() {
       return /linkedin\.com\/in\//i.test(location.href);
     }
@@ -850,6 +1001,26 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
 
             return true;
           }
+
+          if (req.type === "NAMEPASTE_BATCH_RUN") {
+            (async () => {
+              try {
+                showToast("Batch: working...");
+                const result = await runBatchStep();
+                if (result.ok) showToast("Batch: sent");
+                else showToast("Batch: " + (result.reason || "failed"));
+                sendResponse(result);
+              } catch (e) {
+                if (isExtensionContextInvalid(e)) {
+                  sendResponse({ ok: false, reason: "refresh_required" });
+                } else {
+                  sendResponse({ ok: false, reason: "exception", error: String(e) });
+                }
+              }
+            })();
+
+            return true;
+          }
         });
       } catch { }
     }
@@ -881,6 +1052,7 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         findInviteModalRoot,
         findAddNoteButtonExact,
         findSendWithoutNoteButtonExact,
+        findSendInviteButton,
         findTextarea,
         queryAllDeep,
         runTest: async () => {

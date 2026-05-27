@@ -1,0 +1,447 @@
+const PREFIX = "[NamePaste Helper BG]";
+const LINKEDIN_PROFILE_RE = /^https:\/\/www\.linkedin\.com\/in\//i;
+const LINKEDIN_SEARCH_PEOPLE_RE = /^https:\/\/www\.linkedin\.com\/search\/results\/people\//i;
+const STEP_DELAY_MS = 1200;
+const LOAD_TIMEOUT_MS = 20000;
+const PROFILE_LOAD_TIMEOUT_MS = 25000;
+const PROFILE_SETTLE_MS = 1500;
+const DEFAULT_LIST_PAGES = 10;
+
+function log(...args) {
+  console.log(PREFIX, ...args);
+}
+
+function isLinkedInProfileTab(tab) {
+  return !!(tab && tab.url && LINKEDIN_PROFILE_RE.test(tab.url));
+}
+
+async function getBatchRunning() {
+  const { batch_running = false } = await chrome.storage.local.get({ batch_running: false });
+  return !!batch_running;
+}
+
+async function setBatchRunning(running) {
+  await chrome.storage.local.set({ batch_running: !!running });
+}
+
+function sendMessageSafe(tabId, msg) {
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.sendMessage(tabId, msg, (response) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, reason: "no_receiver", error: chrome.runtime.lastError.message });
+          return;
+        }
+        resolve(response || { ok: false, reason: "no_response" });
+      });
+    } catch (e) {
+      resolve({ ok: false, reason: "exception", error: String(e) });
+    }
+  });
+}
+
+function waitForTabComplete(tabId, timeoutMs = LOAD_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    let done = false;
+
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      try { chrome.tabs.onUpdated.removeListener(listener); } catch {}
+      clearTimeout(timer);
+      resolve(ok);
+    };
+
+    const listener = (updatedId, changeInfo) => {
+      if (updatedId === tabId && changeInfo.status === "complete") finish(true);
+    };
+
+    chrome.tabs.onUpdated.addListener(listener);
+
+    chrome.tabs.get(tabId, (tab) => {
+      if (chrome.runtime.lastError || !tab) return finish(false);
+      if (tab.status === "complete") finish(true);
+    });
+
+    const timer = setTimeout(() => finish(false), timeoutMs);
+  });
+}
+
+async function findNextProfileTabInWindow(windowId, excludeTabId) {
+  const tabs = await chrome.tabs.query({ windowId });
+  const profileTabs = tabs
+    .filter((t) => t.id !== excludeTabId && isLinkedInProfileTab(t))
+    .sort((a, b) => a.index - b.index);
+
+  if (!profileTabs.length) return null;
+
+  let excludeIndex = -1;
+  if (excludeTabId != null) {
+    const excludeTab = tabs.find((t) => t.id === excludeTabId);
+    if (excludeTab) excludeIndex = excludeTab.index;
+  }
+
+  if (excludeIndex >= 0) {
+    const right = profileTabs.find((t) => t.index > excludeIndex);
+    if (right) return right;
+  }
+
+  return profileTabs[0];
+}
+
+async function activateAndCloseThenContinue(currentTabId, currentWindowId) {
+  const next = await findNextProfileTabInWindow(currentWindowId, currentTabId);
+
+  if (!next) {
+    log("No more LinkedIn profile tabs in window. Stopping batch.");
+    await setBatchRunning(false);
+    try { await chrome.tabs.remove(currentTabId); } catch {}
+    return;
+  }
+
+  try { await chrome.tabs.update(next.id, { active: true }); } catch {}
+  try { await chrome.tabs.remove(currentTabId); } catch {}
+
+  await waitForTabComplete(next.id);
+  await new Promise((r) => setTimeout(r, 700));
+
+  if (!(await getBatchRunning())) {
+    log("Batch stopped before next step.");
+    return;
+  }
+
+  let freshNext = null;
+  try { freshNext = await chrome.tabs.get(next.id); } catch {}
+  if (!freshNext || !isLinkedInProfileTab(freshNext)) {
+    log("Next tab is no longer a LinkedIn profile. Stopping batch.");
+    await setBatchRunning(false);
+    return;
+  }
+
+  await runStepOnTab(freshNext.id, freshNext.windowId);
+}
+
+async function runStepOnTab(tabId, windowId) {
+  if (!(await getBatchRunning())) return;
+
+  log("Sending BATCH_RUN to tab", tabId);
+  const result = await sendMessageSafe(tabId, { type: "NAMEPASTE_BATCH_RUN" });
+  log("BATCH_RUN result:", result);
+
+  if (!(await getBatchRunning())) {
+    log("Batch stopped during step.");
+    return;
+  }
+
+  await new Promise((r) => setTimeout(r, STEP_DELAY_MS));
+
+  await activateAndCloseThenContinue(tabId, windowId);
+}
+
+chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+  if (!req || typeof req !== "object") return;
+
+  if (req.type === "NAMEPASTE_BATCH_START") {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tab = tabs[0];
+        if (!tab || !isLinkedInProfileTab(tab)) {
+          sendResponse({ ok: false, reason: "not_linkedin_profile" });
+          return;
+        }
+
+        await setBatchRunning(true);
+        sendResponse({ ok: true });
+
+        runStepOnTab(tab.id, tab.windowId).catch((e) => {
+          console.error(PREFIX, "batch error", e);
+          setBatchRunning(false);
+        });
+      } catch (e) {
+        sendResponse({ ok: false, reason: "exception", error: String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (req.type === "NAMEPASTE_BATCH_STOP") {
+    (async () => {
+      await setBatchRunning(false);
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (req.type === "NAMEPASTE_BATCH_STATUS") {
+    (async () => {
+      const running = await getBatchRunning();
+      sendResponse({ ok: true, running });
+    })();
+    return true;
+  }
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  setBatchRunning(false);
+  setListBatchState({ running: false });
+});
+chrome.runtime.onInstalled.addListener(() => {
+  setBatchRunning(false);
+  setListBatchState({ running: false });
+});
+
+// ============================================================
+// List Batch: process LinkedIn search results across N pages.
+// For each page: extract profile URLs, open each profile in a
+// new tab, run NAMEPASTE_BATCH_RUN, close it. Then navigate the
+// search tab to the next page and repeat until pages exhausted
+// or the user clicks Stop.
+// ============================================================
+
+const LIST_DEFAULT_STATE = {
+  running: false,
+  searchTabId: null,
+  searchWindowId: null,
+  pagesRemaining: 0,
+  currentPage: 1
+};
+
+async function getListBatchState() {
+  const { list_batch_state = LIST_DEFAULT_STATE } = await chrome.storage.local.get({
+    list_batch_state: LIST_DEFAULT_STATE
+  });
+  return { ...LIST_DEFAULT_STATE, ...list_batch_state };
+}
+
+async function setListBatchState(patch) {
+  const cur = await getListBatchState();
+  const next = { ...cur, ...patch };
+  await chrome.storage.local.set({ list_batch_state: next });
+  return next;
+}
+
+function isLinkedInSearchPeopleTab(tab) {
+  return !!(tab && tab.url && LINKEDIN_SEARCH_PEOPLE_RE.test(tab.url));
+}
+
+function extractProfileLinksFromDom() {
+  const anchors = document.querySelectorAll('a[href*="/in/"]');
+  const seen = new Set();
+  const out = [];
+
+  for (const a of anchors) {
+    const href = a.getAttribute("href") || "";
+    const m = href.match(/^(https:\/\/www\.linkedin\.com\/in\/[^/?#]+)/i);
+    if (!m) continue;
+    const url = m[1] + "/";
+    if (seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+
+  return out;
+}
+
+async function extractProfileUrlsFromTab(tabId) {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: extractProfileLinksFromDom
+    });
+    const list = results?.[0]?.result;
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    console.error(PREFIX, "extractProfileUrlsFromTab failed", e);
+    return [];
+  }
+}
+
+function buildNextPageUrl(currentUrl, nextPageNumber) {
+  try {
+    const u = new URL(currentUrl);
+    u.searchParams.set("page", String(nextPageNumber));
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function getPageNumberFromUrl(currentUrl) {
+  try {
+    const u = new URL(currentUrl);
+    const p = parseInt(u.searchParams.get("page") || "1", 10);
+    return Number.isFinite(p) && p > 0 ? p : 1;
+  } catch {
+    return 1;
+  }
+}
+
+async function openProfileTabAndRun(profileUrl, searchWindowId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.create({
+      url: profileUrl,
+      active: true,
+      windowId: searchWindowId
+    });
+  } catch (e) {
+    console.error(PREFIX, "create profile tab failed", e);
+    return { ok: false, reason: "tab_create_failed" };
+  }
+
+  const loaded = await waitForTabComplete(tab.id, PROFILE_LOAD_TIMEOUT_MS);
+  if (!loaded) {
+    try { await chrome.tabs.remove(tab.id); } catch {}
+    return { ok: false, reason: "tab_load_timeout" };
+  }
+
+  await new Promise((r) => setTimeout(r, PROFILE_SETTLE_MS));
+
+  const result = await sendMessageSafe(tab.id, { type: "NAMEPASTE_BATCH_RUN" });
+  console.log(PREFIX, "profile result", profileUrl, result);
+
+  await new Promise((r) => setTimeout(r, STEP_DELAY_MS));
+
+  try { await chrome.tabs.remove(tab.id); } catch {}
+
+  return result;
+}
+
+async function stopListBatch(reason) {
+  console.log(PREFIX, "list batch stopped:", reason);
+  await setListBatchState({ running: false, pagesRemaining: 0 });
+}
+
+async function runListBatch() {
+  while (true) {
+    const state = await getListBatchState();
+    if (!state.running) return;
+    if (state.pagesRemaining <= 0) {
+      await stopListBatch("pages_exhausted");
+      return;
+    }
+
+    let searchTab;
+    try {
+      searchTab = await chrome.tabs.get(state.searchTabId);
+    } catch {
+      await stopListBatch("search_tab_gone");
+      return;
+    }
+
+    if (!isLinkedInSearchPeopleTab(searchTab)) {
+      await stopListBatch("not_search_page");
+      return;
+    }
+
+    try { await chrome.tabs.update(searchTab.id, { active: true }); } catch {}
+    await new Promise((r) => setTimeout(r, 800));
+
+    const profileUrls = await extractProfileUrlsFromTab(searchTab.id);
+    console.log(PREFIX, "page", state.currentPage, "profiles", profileUrls.length);
+
+    for (const url of profileUrls) {
+      const stillRunning = (await getListBatchState()).running;
+      if (!stillRunning) return;
+
+      await openProfileTabAndRun(url, state.searchWindowId);
+    }
+
+    const after = await getListBatchState();
+    if (!after.running) return;
+
+    const pagesRemaining = after.pagesRemaining - 1;
+    if (pagesRemaining <= 0) {
+      await setListBatchState({ pagesRemaining: 0 });
+      await stopListBatch("pages_exhausted");
+      return;
+    }
+
+    let freshSearchTab;
+    try {
+      freshSearchTab = await chrome.tabs.get(state.searchTabId);
+    } catch {
+      await stopListBatch("search_tab_gone");
+      return;
+    }
+
+    const currentPageNum = getPageNumberFromUrl(freshSearchTab.url);
+    const nextPage = currentPageNum + 1;
+    const nextUrl = buildNextPageUrl(freshSearchTab.url, nextPage);
+    if (!nextUrl) {
+      await stopListBatch("bad_url");
+      return;
+    }
+
+    try {
+      await chrome.tabs.update(freshSearchTab.id, { url: nextUrl, active: true });
+    } catch (e) {
+      console.error(PREFIX, "navigate next page failed", e);
+      await stopListBatch("nav_failed");
+      return;
+    }
+
+    const ok = await waitForTabComplete(freshSearchTab.id, LOAD_TIMEOUT_MS);
+    if (!ok) {
+      await stopListBatch("next_page_load_timeout");
+      return;
+    }
+
+    await new Promise((r) => setTimeout(r, 1500));
+    await setListBatchState({ pagesRemaining, currentPage: nextPage });
+  }
+}
+
+chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+  if (!req || typeof req !== "object") return;
+
+  if (req.type === "NAMEPASTE_LISTBATCH_START") {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tab = tabs[0];
+        if (!tab || !isLinkedInSearchPeopleTab(tab)) {
+          sendResponse({ ok: false, reason: "not_search_people_page" });
+          return;
+        }
+
+        const pages = Math.max(1, Math.min(100, parseInt(req.pages, 10) || DEFAULT_LIST_PAGES));
+
+        await setListBatchState({
+          running: true,
+          searchTabId: tab.id,
+          searchWindowId: tab.windowId,
+          pagesRemaining: pages,
+          currentPage: getPageNumberFromUrl(tab.url)
+        });
+
+        sendResponse({ ok: true, pages });
+
+        runListBatch().catch(async (e) => {
+          console.error(PREFIX, "list batch error", e);
+          await stopListBatch("exception");
+        });
+      } catch (e) {
+        sendResponse({ ok: false, reason: "exception", error: String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (req.type === "NAMEPASTE_LISTBATCH_STOP") {
+    (async () => {
+      await setListBatchState({ running: false });
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (req.type === "NAMEPASTE_LISTBATCH_STATUS") {
+    (async () => {
+      const state = await getListBatchState();
+      sendResponse({ ok: true, ...state });
+    })();
+    return true;
+  }
+});

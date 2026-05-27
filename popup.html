@@ -18,7 +18,7 @@
       body {
         margin: 0;
         width: 340px;
-        height: 480px; /* Fixed height to prevent jumping */
+        height: 580px; /* Fixed height to prevent jumping */
         font-family: 'Inter', -apple-system, sans-serif;
         background: var(--bg);
         color: var(--text-main);
@@ -214,7 +214,25 @@
         <button class="btn btn-primary" id="copyFromPopup">Copy Message</button>
       </div>
 
+      <div class="action-bar">
+        <button class="btn btn-primary" id="batchStart">▶ Start Batch</button>
+        <button class="btn btn-secondary" id="batchStop">■ Stop</button>
+      </div>
+
+      <div style="margin-top: 10px;" class="label-row">
+        <label>Search List Batch</label>
+        <span style="font-size:10px;color:var(--text-sub);">Pages</span>
+      </div>
+      <div class="action-bar">
+        <input type="number" id="listPages" min="1" max="100" value="10"
+               style="width:56px;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;" />
+        <button class="btn btn-primary" id="listStart" style="flex:2;">▶ Start List Batch</button>
+        <button class="btn btn-secondary" id="listStop">■ Stop</button>
+      </div>
+
       <div class="hint">
+        Batch: pastes &amp; sends on each open LinkedIn profile tab, then closes it.<br>
+        List Batch: on LinkedIn People search, opens each profile, sends, closes. Auto-advances pages.<br>
         Use: <code>{FirstName}</code> <code>{FullName}</code>
       </div>
 
