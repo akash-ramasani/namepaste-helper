@@ -1,242 +1,721 @@
 <!doctype html>
 <html>
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <style>
-      :root {
-        --bg: #f8fafc;
-        --panel: #ffffff;
-        --border: #e2e8f0;
-        --text-main: #1e293b;
-        --text-sub: #64748b;
-        --accent: #6366f1;
-        --accent-hover: #4f46e5;
-        --accent-soft: #eef2ff;
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet">
+  <style>
+    :root {
+      --bg: #f3f2f0;
+      /* LinkedIn's standard page background */
+      --panel: #ffffff;
+      --border: #e0e0e0;
+      /* LinkedIn card border */
+      --text-main: #191919;
+      /* LinkedIn main text color */
+      --text-sub: #5e5e5e;
+      /* LinkedIn subtext color */
+      --text-muted: #b0b0b0;
+      --accent: #0a66c2;
+      /* LinkedIn brand blue */
+      --accent-hover: #004182;
+      --accent-soft: #eef3f8;
+      --accent-ring: rgba(10, 102, 194, 0.15);
+      --logo-shadow: rgba(10, 102, 194, 0.12);
+      --btn-shadow: rgba(10, 102, 194, 0.1);
+      --hint-bg: rgba(10, 102, 194, 0.03);
+      --hint-border: rgba(10, 102, 194, 0.08);
+    }
+
+    body {
+      margin: 0;
+      width: 400px;
+      height: auto;
+      /* Dynamically adjusts popup size to the elements' height */
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text-main);
+      line-height: 1.5;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    /* Still scrolls, but without a visible scrollbar */
+    html,
+    body,
+    textarea {
+      scrollbar-width: none;
+    }
+
+    ::-webkit-scrollbar {
+      display: none;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    .mode-group {
+      display: flex;
+      gap: 18px;
+    }
+
+    .mode-option {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .mode-option input {
+      accent-color: var(--accent);
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .input-text {
+      width: 100%;
+      height: 32px;
+      box-sizing: border-box;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0 10px;
+      margin-top: 4px;
+      font-size: 12px;
+      font-family: inherit;
+      color: var(--text-main);
+    }
+
+    .input-text:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-ring);
+    }
+
+    .over-limit {
+      color: #e11d48 !important;
+    }
+
+    .container {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-sizing: border-box;
+    }
+
+    @keyframes slideUp {
+      from {
+        opacity: 0;
+        transform: translateY(10px);
       }
 
-      body {
-        margin: 0;
-        width: 340px;
-        height: 580px; /* Fixed height to prevent jumping */
-        font-family: 'Inter', -apple-system, sans-serif;
-        background: var(--bg);
-        color: var(--text-main);
-        overflow: hidden; /* Prevent body scroll */
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    /* White premium cards matching Hub Contacts client card grid */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px -2px rgba(0, 0, 0, 0.03), 0 0 0 1px rgba(0, 0, 0, 0.01);
+      display: flex;
+      flex-direction: column;
+      animation: slideUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s;
+    }
+
+    .card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(10, 102, 194, 0.15);
+      box-shadow: 0 10px 15px -3px rgba(10, 102, 194, 0.05), 0 4px 6px -4px rgba(10, 102, 194, 0.05);
+    }
+
+    .card:nth-child(2) {
+      animation-delay: 0.05s;
+    }
+
+    .card:nth-child(3) {
+      animation-delay: 0.1s;
+    }
+
+    .card:nth-child(4) {
+      animation-delay: 0.15s;
+    }
+
+    .card-row {
+      flex-direction: row;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Header styling */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 4px 2px 4px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .logo-mark {
+      width: 26px;
+      height: 26px;
+      background: var(--accent);
+      border-radius: 8px;
+      color: white;
+      font-weight: 800;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 5px var(--logo-shadow);
+      transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), box-shadow 0.4s ease;
+    }
+
+    .brand:hover .logo-mark {
+      transform: scale(1.1) rotate(-8deg);
+      box-shadow: 0 4px 8px var(--logo-shadow);
+    }
+
+    h1 {
+      font-size: 15px;
+      margin: 0;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text-main);
+    }
+
+    /* Tailwind status pill styling */
+    .status-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: 1px solid transparent;
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      cursor: default;
+    }
+
+    .status-tag:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      transition: all 0.2s ease;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .status-loading .status-dot {
+      background-color: transparent !important;
+      border: 1.5px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: spin 0.6s linear infinite;
+    }
+
+    /* Dynamic themes for status pill */
+    .status-emerald {
+      color: #0d9488;
+      background-color: #f0fdfa;
+      border-color: #ccfbf1;
+    }
+
+    .status-emerald .status-dot {
+      background-color: #0d9488;
+    }
+
+    .status-amber {
+      color: #d97706;
+      background-color: #fffbeb;
+      border-color: #fef3c7;
+    }
+
+    .status-amber .status-dot {
+      background-color: #d97706;
+    }
+
+    .status-rose {
+      color: #e11d48;
+      background-color: #fff1f2;
+      border-color: #ffe4e6;
+    }
+
+    .status-rose .status-dot {
+      background-color: #e11d48;
+    }
+
+    /* iOS-style toggle switch */
+    .toggle-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 38px;
+      height: 22px;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: #e5e7eb;
+      transition: 0.2s;
+      border-radius: 9999px;
+    }
+
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 18px;
+      width: 18px;
+      left: 2px;
+      bottom: 2px;
+      background-color: white;
+      transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s;
+      border-radius: 50%;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+    }
+
+    .switch:hover .slider:before {
+      transform: scale(1.05);
+    }
+
+    input:checked+.slider {
+      background-color: var(--accent);
+    }
+
+    input:checked+.slider:before {
+      transform: translateX(16px);
+    }
+
+    .switch:hover input:checked+.slider:before {
+      transform: translateX(16px) scale(1.05);
+    }
+
+    /* Card Internal Headings */
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+
+    .card-label {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .action-link {
+      background: transparent;
+      border: none;
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0;
+      transition: color 0.15s ease, transform 0.15s ease;
+      display: inline-block;
+    }
+
+    .action-link:hover {
+      color: var(--accent-hover);
+      text-decoration: underline;
+      transform: translateY(-0.5px);
+    }
+
+    .action-link:active {
+      transform: translateY(0);
+    }
+
+    /* Textareas styling */
+    textarea {
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-family: inherit;
+      line-height: 1.6;
+      resize: none;
+      color: var(--text-main);
+      background: #ffffff;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    }
+
+    textarea:hover {
+      border-color: rgba(10, 102, 194, 0.35);
+    }
+
+    textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-ring);
+      transform: translateY(-1px);
+    }
+
+    /* Buttons styling */
+    .btn-group {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      box-sizing: border-box;
+      width: 100%;
+    }
+
+    .btn:hover:not(:disabled) {
+      transform: translateY(-1px) scale(1.015);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(0) scale(0.975);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: white;
+      border: none;
+      box-shadow: 0 2px 5px var(--btn-shadow);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      box-shadow: 0 3px 8px var(--btn-shadow);
+    }
+
+    .btn-secondary {
+      background: white;
+      color: var(--text-sub);
+      border: 1px solid var(--border);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: #f9fafb;
+      color: var(--text-main);
+      border-color: rgba(10, 102, 194, 0.25);
+    }
+
+    .btn-danger {
+      background: #fff1f2;
+      color: #be123c;
+      border: 1px solid #fecdd3;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: #ffe4e6;
+      border-color: #fca5a5;
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      transform: none !important;
+    }
+
+    /* Input numbers styling */
+    .input-number {
+      height: 32px;
+      width: 60px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0 8px;
+      font-size: 12px;
+      color: var(--text-main);
+      text-align: center;
+      box-sizing: border-box;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    }
+
+    .input-number:hover {
+      border-color: rgba(10, 102, 194, 0.35);
+    }
+
+    .input-number:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-ring);
+      transform: translateY(-1px);
+    }
+
+    .row-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .row-controls .btn-primary {
+      flex: 2;
+    }
+
+    .row-controls .btn-secondary,
+    .row-controls .btn-danger {
+      flex: 1;
+    }
+
+    /* Divider inside Automation Card */
+    .divider {
+      height: 1px;
+      background: var(--border);
+      margin: 12px 0;
+    }
+
+    /* Info tooltip styling */
+    .info-icon {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #e2e8f0;
+      color: #64748b;
+      font-size: 9px;
+      font-weight: 800;
+      cursor: help;
+      margin-left: 6px;
+      transition: all 0.15s ease;
+      vertical-align: middle;
+    }
+
+    .info-icon:hover {
+      background-color: var(--accent);
+      color: white;
+    }
+
+    .info-icon .tooltip-text {
+      visibility: hidden;
+      width: 200px;
+      background-color: #1e293b;
+      /* Dark slate for high contrast */
+      color: #ffffff;
+      text-align: left;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 11px;
+      line-height: 1.45;
+      font-weight: 500;
+      text-transform: none;
+      letter-spacing: normal;
+      box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+
+      /* Position the tooltip */
+      position: absolute;
+      z-index: 100;
+      bottom: 130%;
+      left: 50%;
+      transform: translateX(-50%);
+      opacity: 0;
+    }
+
+    .info-icon .tooltip-text::after {
+      content: "";
+      position: absolute;
+      top: 100%;
+      left: 50%;
+      margin-left: -5px;
+      border-width: 5px;
+      border-style: solid;
+      border-color: #1e293b transparent transparent transparent;
+    }
+
+    @keyframes tooltipPop {
+      from {
+        opacity: 0;
+        transform: translate(-50%, 6px);
       }
 
-      .container {
-        padding: 12px;
-        display: flex;
-        flex-direction: column;
-        height: 100%;
-        box-sizing: border-box;
+      to {
+        opacity: 1;
+        transform: translate(-50%, 0);
       }
+    }
 
-      /* Compact Header */
-      .header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 10px;
-      }
+    .info-icon:hover .tooltip-text {
+      visibility: visible;
+      opacity: 1;
+      animation: tooltipPop 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+  </style>
+</head>
 
-      h1 { font-size: 13px; margin: 0; font-weight: 700; color: var(--accent); }
+<body>
+  <div class="container">
 
-      .status-tag {
-        font-size: 10px;
-        font-weight: 700;
-        padding: 2px 8px;
-        border-radius: 4px;
-        background: white;
-        border: 1px solid var(--border);
-        display: flex;
-        align-items: center;
-        gap: 4px;
-      }
+    <!-- Header -->
+    <div class="header">
+      <div class="brand">
+        <div class="logo-mark">N</div>
+        <h1>NamePaste Helper <span id="appVersion" style="font-size: 11px; font-weight: 500; color: var(--text-muted);"></span></h1>
+      </div>
+      <div id="statusPill" class="status-tag status-amber">
+        <div class="status-dot"></div>
+        <span>Idle</span>
+      </div>
+    </div>
 
-      .status-dot { width: 5px; height: 5px; background: #10b981; border-radius: 50%; }
+    <!-- Enable toggle card -->
+    <div class="card card-row">
+      <span class="toggle-label">Enable on LinkedIn</span>
+      <label class="switch">
+        <input type="checkbox" id="enabled">
+        <span class="slider"></span>
+      </label>
+    </div>
 
-      /* Slim Toggle Card */
-      .toggle-bar {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 6px 10px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 12px;
-      }
+    <!-- Message type -->
+    <div class="card card-row">
+      <span class="toggle-label">Message type</span>
+      <div class="mode-group" role="radiogroup" aria-label="Message type">
+        <label class="mode-option"><input type="radio" name="mode" value="static" checked> Static</label>
+        <label class="mode-option"><input type="radio" name="mode" value="custom"> Custom (AI)</label>
+      </div>
+    </div>
 
-      .toggle-bar span { font-size: 12px; font-weight: 500; }
+    <!-- Automation Card -->
+    <div class="card">
+      <div class="card-header" style="margin-bottom: 10px;">
+        <span class="card-label">Automation</span>
+      </div>
 
-      /* Tiny Toggle Switch */
-      .switch { position: relative; width: 28px; height: 16px; }
-      .switch input { opacity: 0; width: 0; height: 0; }
-      .slider {
-        position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
-        background-color: #cbd5e1; transition: .2s; border-radius: 20px;
-      }
-      .slider:before {
-        position: absolute; content: ""; height: 10px; width: 10px;
-        left: 3px; bottom: 3px; background-color: white; transition: .2s; border-radius: 50%;
-      }
-      input:checked + .slider { background-color: var(--accent); }
-      input:checked + .slider:before { transform: translateX(12px); }
+      <!-- Tab Batching -->
+      <span class="card-label" style="font-size: 9px; margin-bottom: 6px; display: inline-flex; align-items: center;">
+        Profile Tabs Batch
+        <span class="info-icon">?
+          <span class="tooltip-text">Autofills and sends messages on all open LinkedIn profile tabs, then
+            closes them automatically.</span>
+        </span>
+      </span>
+      <div class="row-controls">
+        <button class="btn btn-primary" id="batchStart">▶ Start Batch</button>
+        <button class="btn btn-danger" id="batchStop" disabled>■ Stop</button>
+      </div>
 
-      /* Label & Tiny Buttons Row */
-      .label-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-end;
-        margin-bottom: 4px;
-      }
+      <div class="divider"></div>
 
-      label {
-        font-size: 10px;
-        font-weight: 800;
-        color: var(--text-sub);
-        text-transform: uppercase;
-        letter-spacing: 0.02em;
-      }
+      <!-- Search List Batching -->
+      <div class="card-header" style="margin-bottom: 6px;">
+        <span class="card-label" style="font-size: 9px; display: inline-flex; align-items: center;">
+          Search List Batch
+          <span class="info-icon">?
+            <span class="tooltip-text">Launches from a LinkedIn People search page: opens profile pages in tabs, sends
+              messages, closes tabs, and auto-advances search pages.</span>
+          </span>
+        </span>
+        <span style="font-size: 11px; color: var(--text-sub); display: flex; align-items: center; gap: 4px;">
+          Pages: <input type="number" id="listPages" min="1" max="100" value="10" class="input-number" />
+        </span>
+      </div>
+      <div class="row-controls">
+        <button class="btn btn-primary" id="listStart">▶ Start List Batch</button>
+        <button class="btn btn-danger" id="listStop" disabled>■ Stop</button>
+      </div>
+    </div>
 
-      .text-action-btn {
-        background: transparent;
-        border: none;
-        color: var(--accent);
-        font-size: 10px;
-        font-weight: 700;
-        cursor: pointer;
-        padding: 0;
-      }
+    <!-- Custom (AI) Card -->
+    <div class="card" id="customCard" hidden>
+      <div class="card-header">
+        <label class="card-label" for="description">Your description</label>
+      </div>
+      <textarea id="description" maxlength="4000"
+        placeholder="Who you are, why you are reaching out, and the tone you want. Claude uses this for every message."
+        style="min-height: 60px; overflow-y: hidden;"></textarea>
+      <div class="btn-group">
+        <button class="btn btn-primary" id="saveCustom">Save</button>
+      </div>
+    </div>
 
-      /* Expanded Textareas */
-      textarea {
-        width: 100%;
-        box-sizing: border-box;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 8px;
-        font-size: 12px;
-        font-family: inherit;
-        line-height: 1.4;
-        resize: none;
-        flex-grow: 1; /* This makes it fill space */
-        margin-bottom: 10px;
-      }
-
-      textarea:focus { outline: none; border-color: var(--accent); background: #fff; }
-
-      .preview-area {
-        background: #f1f5f9;
-        color: var(--text-sub);
-        border-style: dashed;
-        flex-grow: 1.2; /* Give preview slightly more space */
-      }
-
-      /* Footer Action Bar */
-      .action-bar {
-        display: flex;
-        gap: 8px;
-        margin-top: 4px;
-      }
-
-      .btn {
-        padding: 8px 12px;
-        border-radius: 6px;
-        font-size: 12px;
-        font-weight: 600;
-        cursor: pointer;
-        border: 1px solid var(--border);
-        background: white;
-        transition: 0.1s;
-      }
-
-      .btn-primary {
-        background: var(--accent);
-        color: white;
-        border: none;
-        flex: 2; /* Main buttons are wider */
-      }
-
-      .btn-secondary {
-        flex: 1;
-        color: var(--text-sub);
-      }
-
-      .btn:hover { opacity: 0.9; transform: translateY(-1px); }
-
-      .hint {
-        font-size: 10px;
-        color: var(--text-sub);
-        margin-top: 8px;
-        text-align: center;
-      }
-    </style>
-  </head>
-  <body>
-    <div class="container">
-      
-      <div class="header">
-        <h1>NamePaste Helper</h1>
-        <div class="status-tag">
-          <div class="status-dot"></div>
-          <span id="statusPill">Idle</span>
+    <!-- Template Card -->
+    <div class="card" id="templateCard">
+      <div class="card-header">
+        <span class="card-label">Template</span>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <span id="charCount" style="font-size: 11px; color: var(--text-muted); font-weight: 500;">0/300</span>
+          <span style="color: var(--border); font-size: 11px;">|</span>
+          <button class="action-link" id="example">+ Load Example</button>
         </div>
       </div>
-
-      <div class="toggle-bar">
-        <span>Enable on LinkedIn</span>
-        <label class="switch">
-          <input type="checkbox" id="enabled">
-          <span class="slider"></span>
-        </label>
-      </div>
-
-      <div class="label-row">
-        <label>Template</label>
-        <button class="text-action-btn" id="example">+ Load Example</button>
-      </div>
-      <textarea id="tpl" placeholder="e.g. Hi {FirstName}, let's connect!"></textarea>
-      
-      <div class="action-bar">
+      <textarea id="tpl" placeholder="e.g. Hi {FirstName}, let's connect!"
+        style="min-height: 60px; overflow-y: hidden;"></textarea>
+      <div class="btn-group">
         <button class="btn btn-primary" id="save">Save Template</button>
       </div>
-
-      <div style="margin-top: 10px;" class="label-row">
-        <label>Live Preview</label>
-        <button class="text-action-btn" id="refresh">↻ Refresh</button>
-      </div>
-      <textarea id="preview" class="preview-area" readonly placeholder="Waiting for profile..."></textarea>
-
-      <div class="action-bar">
-        <button class="btn btn-primary" id="copyFromPopup">Copy Message</button>
-      </div>
-
-      <div class="action-bar">
-        <button class="btn btn-primary" id="batchStart">▶ Start Batch</button>
-        <button class="btn btn-secondary" id="batchStop">■ Stop</button>
-      </div>
-
-      <div style="margin-top: 10px;" class="label-row">
-        <label>Search List Batch</label>
-        <span style="font-size:10px;color:var(--text-sub);">Pages</span>
-      </div>
-      <div class="action-bar">
-        <input type="number" id="listPages" min="1" max="100" value="10"
-               style="width:56px;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;" />
-        <button class="btn btn-primary" id="listStart" style="flex:2;">▶ Start List Batch</button>
-        <button class="btn btn-secondary" id="listStop">■ Stop</button>
-      </div>
-
-      <div class="hint">
-        Batch: pastes &amp; sends on each open LinkedIn profile tab, then closes it.<br>
-        List Batch: on LinkedIn People search, opens each profile, sends, closes. Auto-advances pages.<br>
-        Use: <code>{FirstName}</code> <code>{FullName}</code>
-      </div>
-
     </div>
-    <script src="popup.js"></script>
-  </body>
+
+    <!-- Claude API key Card (only used in AI mode) -->
+    <div class="card" id="apiKeyCard" hidden>
+      <div class="card-header">
+        <label class="card-label" for="apiKey">Claude API key</label>
+      </div>
+      <input type="password" id="apiKey" class="input-text" autocomplete="off" placeholder="sk-ant-..." style="margin-top: 0;" />
+      <div class="btn-group">
+        <button class="btn btn-primary" id="saveKey">Save Key</button>
+      </div>
+    </div>
+
+  </div>
+  <script src="popup.js"></script>
+</body>
+
 </html>

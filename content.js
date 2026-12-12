@@ -1,13 +1,40 @@
-if (window.__NAMEPASTE_HELPER_LOADED__) {
+// After the extension is reloaded, the old copy of this script stays in open
+// tabs but can no longer talk to the extension. Only skip loading if the copy
+// already here still works.
+if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPASTE_HELPER_ALIVE__()) {
   console.log("[NamePaste Helper] already loaded, skipping duplicate init");
 } else {
-  window.__NAMEPASTE_HELPER_LOADED__ = true;
+  const ownRuntime = chrome.runtime;
+  window.__NAMEPASTE_HELPER_ALIVE__ = () => {
+    try {
+      return !!ownRuntime?.id;
+    } catch {
+      return false;
+    }
+  };
+  window.__NAMEPASTE_LISTENER_INSTALLED__ = false;
+  document.getElementById("__namepaste_helper_btn__")?.remove();
 
   (() => {
     const PREFIX = "[NamePaste Helper]";
     const UI_ID = "__namepaste_helper_btn__";
+    const WITHDRAW_UI_ID = "__namepaste_helper_withdraw_btn__";
     const TOAST_ID = "__namepaste_helper_toast__";
     const DEBUG = false;
+    const NOTE_LIMIT = 300;
+
+    // The step the batch is on, so a failure can say where it stopped.
+    let batchStep = "";
+    // Version of this copy of the script. Tabs opened before a reload keep
+    // the old copy until refreshed, so the version shows which one ran.
+    function extVersion() {
+      try { return chrome.runtime.getManifest().version; } catch { return "?"; }
+    }
+
+    function step(name) {
+      batchStep = name;
+      log("step:", name);
+    }
 
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -100,7 +127,7 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       return null;
     }
 
-    function showToast(msg) {
+    function showToast(msg, ms = 2200) {
       const old = document.getElementById(TOAST_ID);
       if (old) old.remove();
 
@@ -124,7 +151,7 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
 
       setTimeout(() => {
         if (div?.parentNode) div.remove();
-      }, 2200);
+      }, ms);
     }
 
     function storageArea() {
@@ -288,6 +315,25 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       return title;
     }
 
+    // A name reduced to plain lowercase words, without nicknames in
+    // brackets or symbols: "Kathryn (Kun) Tian ✓" -> "kathryn tian".
+    function nameKey(v) {
+      return low(v)
+        .replace(/\([^)]*\)/g, " ")
+        .replace(/[^\p{L}\p{M}\s]/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    // Does a page heading show the same person as the tab title?
+    // Extra words after the name (such as a badge label) are allowed.
+    function headingMatchesTitle(heading, title) {
+      const h = nameKey(heading);
+      const t = nameKey(title);
+      if (!h || !t) return false;
+      return h === t || h.startsWith(t + " ");
+    }
+
     function getProfileName() {
       const selectors = [
         "main h1",
@@ -308,7 +354,10 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
           if (txt.length < 2 || txt.length > 120) continue;
           if (titleName) {
             const lo = low(txt);
-            if (!(lo === titleName || lo.includes(titleName) || titleName.includes(lo))) continue;
+            const matches =
+              lo === titleName || lo.includes(titleName) || titleName.includes(lo) ||
+              headingMatchesTitle(txt, titleName);
+            if (!matches) continue;
           }
           return txt;
         }
@@ -325,13 +374,233 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       for (const el of headings) {
         const lo = low(el.textContent);
         if (lo === titleName || lo.includes(titleName) || titleName.includes(lo)) return el;
+        if (headingMatchesTitle(el.textContent, titleName)) return el;
       }
       return null;
     }
 
     function firstNameFromFull(fullName) {
-      const cleaned = norm(fullName).split("(")[0].split(",")[0].trim();
-      return cleaned.split(/\s+/).filter(Boolean)[0] || "";
+      const cleaned = norm(fullName)
+        .split("(")[0]
+        .split(",")[0]
+        .replace(/[^\p{L}\p{M}\s.'’-]/gu, " ")
+        .trim();
+      const words = cleaned.split(/\s+/).filter((w) => /\p{L}/u.test(w));
+      while (words.length > 1 && /^(dr|mr|mrs|ms|miss|prof|sir|er|engr)\.?$/i.test(words[0])) {
+        words.shift();
+      }
+      return words[0] || "";
+    }
+
+    function currentSlug() {
+      const m = location.pathname.match(/^\/in\/([^/]+)/i);
+      if (!m) return "";
+      try {
+        return decodeURIComponent(m[1]).toLowerCase();
+      } catch {
+        return m[1].toLowerCase();
+      }
+    }
+
+    // The name counts only if the page heading and the tab title agree.
+    // (While loading, the title is just "LinkedIn", which is not a name.)
+    function getConfirmedProfileName() {
+      const title = low(nameFromTitle());
+      if (!title || title === "linkedin") return "";
+      const el = findProfileNameElement();
+      const heading = norm(el?.textContent);
+      if (!heading) return "";
+      return low(heading).startsWith(title) || headingMatchesTitle(heading, title) ? heading : "";
+    }
+
+    function sameName(a, b) {
+      // Nicknames in brackets are ignored: "Kathryn (Kun) Tian" = "Kathryn Tian".
+      const x = nameKey(a);
+      const y = nameKey(b);
+      if (!x || !y) return false;
+      if (x === y) return true;
+      // Allow extra words after the full name, such as a badge label
+      // ("Mackenzie Bligh Verified"), but only when the shorter one is a full
+      // name. "John" alone must never match "John Smith".
+      const [short, long] = x.length < y.length ? [x, y] : [y, x];
+      return short.split(" ").length >= 2 && long.startsWith(short + " ");
+    }
+
+    // Whoever LinkedIn itself says the invitation goes to.
+    // Throws "wrong_person" if that is not the profile we wrote for.
+    function checkInviteTarget(target, label) {
+      if (!target || !label) return;
+      if (!sameName(label, target.fullName)) {
+        warn("Invitation is for someone else:", label, "expected:", target.fullName);
+        throw new Error("wrong_person");
+      }
+      target.confirmed = true;
+    }
+
+    function checkConnectElement(target, el) {
+      const m = norm(el.getAttribute("aria-label")).match(/^Invite (.+) to connect$/i);
+      if (m) checkInviteTarget(target, m[1]);
+      if (!target) return;
+      try {
+        const link = new URL(el.getAttribute("href") || "", location.href);
+        const vanity = low(link.searchParams.get("vanityName"));
+        if (vanity && vanity === target.slug) target.confirmed = true;
+      } catch { }
+    }
+
+    function checkInviteModal(target) {
+      const root = findInviteModalRoot();
+      if (!root) return;
+      const strong = queryAllDeep("strong", root)[0];
+      if (strong && /invitation to/i.test(strong.parentElement?.textContent || "")) {
+        checkInviteTarget(target, norm(strong.textContent));
+      }
+    }
+
+    // Is this still the profile we wrote the message for?
+    function isStillTarget(target) {
+      return currentSlug() === target.slug && sameName(getConfirmedProfileName(), target.fullName);
+    }
+
+    function getHeadline() {
+      const nameEl = findProfileNameElement();
+      const section = getPrimaryProfileSection();
+      if (!nameEl || !section) return "";
+
+      const old = section.querySelector(".text-body-medium.break-words");
+      if (old && norm(old.textContent)) return norm(old.textContent);
+
+      for (const p of section.querySelectorAll("p")) {
+        if (!(nameEl.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        const text = norm(p.textContent);
+        if (!text || text.startsWith("·")) continue;
+        if (/^(1st|2nd|3rd\+?)$/i.test(text)) continue;
+        if (/^\(?\p{L}+\/\p{L}+(\/\p{L}+)?\)?$/u.test(text)) continue; // pronouns
+        return text;
+      }
+      return "";
+    }
+
+    function findAboutSection() {
+      const heading = queryAllDeep("main h2, [role='main'] h2").find(
+        (h) => /^(about ?){1,2}$/.test(low(h.textContent))
+      );
+      return heading?.closest("section") || null;
+    }
+
+    // The text of the About section, or "" if there is none.
+    async function readAbout() {
+      const section = findAboutSection();
+      if (!section) return "";
+
+      // Open the full text if LinkedIn cut it short with "see more".
+      const more = queryAllDeep("button, a, [role='button']", section).find((el) =>
+        /^(…\s*)?(see )?more$/i.test(norm(el.textContent))
+      );
+      if (more) {
+        try { more.click(); } catch { }
+        await sleep(400);
+      }
+
+      const lines = [];
+      for (const raw of (section.innerText || "").split("\n")) {
+        const line = norm(raw);
+        if (!line || line === lines[lines.length - 1]) continue;
+        if (/^(about|…|\.\.\.|(…\s*)?(see )?(more|less))$/i.test(line)) continue;
+        lines.push(line);
+      }
+      return lines.join("\n").slice(0, 1500);
+    }
+
+    function findExperienceSection() {
+      const heading = queryAllDeep("main h2, [role='main'] h2").find(
+        // Old layout repeats the heading text for screen readers.
+        (h) => /^(experience ?){1,2}$/.test(low(h.textContent))
+      );
+      return heading?.closest("section") || null;
+    }
+
+    function readExperienceLines() {
+      const section = findExperienceSection();
+      if (!section) return [];
+      const out = [];
+      for (const raw of (section.innerText || "").split("\n")) {
+        const line = norm(raw).slice(0, 300);
+        if (!line || line === out[out.length - 1]) continue;
+        if (/^(experience|…|\.\.\.|(…\s*)?(see )?more|show all.*)$/i.test(line)) continue;
+        out.push(line);
+        if (out.length >= 60) break;
+      }
+      // A job always has a year, so this also tells us the jobs have loaded.
+      return out.some((l) => /\b(19|20)\d{2}\b/.test(l)) ? out : [];
+    }
+
+    function findScrollers() {
+      const list = [document.scrollingElement, document.querySelector("main")];
+      return list.filter(Boolean);
+    }
+
+    // LinkedIn loads Experience only after scrolling down to it.
+    async function loadExperienceLines() {
+      const scrollers = findScrollers();
+      const startTops = scrollers.map((s) => s.scrollTop);
+      const deadline = Date.now() + 30000;
+      let lines = readExperienceLines();
+      let bottomWaits = 0;
+      let sawSection = false;
+      let wasHidden = document.hidden;
+
+      while (!lines.length && Date.now() < deadline) {
+        if (document.hidden) wasHidden = true;
+        const section = findExperienceSection();
+        if (section) {
+          sawSection = true;
+          section.scrollIntoView({ block: "center" });
+        } else {
+          for (const s of scrollers) {
+            if (s.scrollHeight <= s.clientHeight + 5) continue; // does not scroll
+            const atEnd = s.scrollTop + s.clientHeight >= s.scrollHeight - 5;
+            if (!atEnd) {
+              s.scrollTop += 500;
+            } else if (++bottomWaits % 5 === 0) {
+              // Waited at the bottom for more to load. Start over from the top.
+              s.scrollTop = 0;
+            }
+          }
+          window.dispatchEvent(new Event("scroll"));
+        }
+        await sleep(350);
+        lines = readExperienceLines();
+      }
+
+      if (!lines.length) {
+        if (wasHidden) step("loading Experience: the tab was in the background, so LinkedIn did not load it");
+        else if (sawSection) step("loading Experience: found the section but it was empty");
+        else step("loading Experience: scrolled the whole page and found no Experience section");
+      }
+
+      // Read again once the rest of the section has settled.
+      if (lines.length) {
+        await sleep(500);
+        const settled = readExperienceLines();
+        if (settled.length) lines = settled;
+      }
+
+      scrollers.forEach((s, i) => { s.scrollTop = startTops[i]; });
+      await sleep(400);
+      return lines;
+    }
+
+    function sendToBackground(msg) {
+      return new Promise((resolve) => {
+        chrome.runtime.sendMessage(msg, (res) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, reason: "refresh_required" });
+            return;
+          }
+          resolve(res || { ok: false, reason: "no_response" });
+        });
+      });
     }
 
     function buildMessage(template, fullName) {
@@ -528,11 +797,17 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
     }
 
     function findInviteModalRoot() {
+      // New LinkedIn: a native <dialog> holding a "CustomInvite" screen.
+      const screen = queryAllDeep('[data-sdui-screen*="mynetwork.invitations.CustomInvite"]')
+        .find(isVisible);
+      if (screen) return screen.closest("dialog") || screen;
+
       const selectors = [
         '[data-test-modal-id="send-invite-modal"]',
         '[data-test-modal-container][data-test-modal-id="send-invite-modal"]',
         '.artdeco-modal.send-invite',
-        '[role="dialog"]'
+        '[role="dialog"]',
+        'dialog[open]'
       ];
 
       for (const sel of selectors) {
@@ -541,6 +816,17 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       }
 
       return null;
+    }
+
+    // A button (or link: new LinkedIn makes "Add a note" an <a>) in the
+    // invite popup whose label or visible text is exactly `label`.
+    function findModalButtonByText(label) {
+      const root = findInviteModalRoot();
+      if (!root) return null;
+      const want = label.toLowerCase();
+      return queryAllDeep("button, a, [role='button']", root)
+        .filter(isVisible)
+        .find((b) => getText(b) === want || getAria(b) === want) || null;
     }
 
     function findAddNoteButtonExact() {
@@ -556,7 +842,7 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         if (nodes.length) return nodes[0];
       }
 
-      return null;
+      return findModalButtonByText("Add a note");
     }
 
     function findSendWithoutNoteButtonExact() {
@@ -572,11 +858,12 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         if (nodes.length) return nodes[0];
       }
 
-      return null;
+      return findModalButtonByText("Send without a note");
     }
 
     function findSendInviteButton() {
-      const root = findInviteModalRoot();
+      // The Send button must be in the same popup as the note we filled in.
+      const root = findTextarea()?.closest('dialog, [role="dialog"], [data-test-modal-id="send-invite-modal"]');
       if (!root) return null;
 
       const selectors = [
@@ -618,21 +905,89 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
     }
 
     function findTextarea() {
-      const root = findInviteModalRoot() || document;
-
+      // Only the invitation note box. Any other text box on the page
+      // (comments, chats) must never be filled in.
       const selectors = [
         "#custom-message",
-        'textarea[name="message"]',
-        'textarea[placeholder*="We know each other from"]',
-        "textarea"
+        'textarea[placeholder*="We know each other from"]'
       ];
 
       for (const sel of selectors) {
-        const nodes = queryAllDeep(sel, root).filter(isVisible);
+        const nodes = queryAllDeep(sel).filter(isVisible);
         if (nodes.length) return nodes[0];
       }
 
-      return null;
+      // New LinkedIn: a rich-text editor (a div you can type into) inside
+      // the "CustomInviteCompose" screen.
+      const compose = queryAllDeep('[data-sdui-screen*="mynetwork.invitations.CustomInviteCompose"]')
+        .find(isVisible);
+      if (compose) {
+        const editor = queryAllDeep('[contenteditable="true"]', compose).find(isVisible);
+        if (editor) return editor;
+      }
+
+      const modal = queryAllDeep('[data-test-modal-id="send-invite-modal"], .send-invite')
+        .find(isVisible);
+      if (!modal) return null;
+      return queryAllDeep("textarea", modal).find(isVisible) || null;
+    }
+
+    function isEditorBox(box) {
+      return !!box && box.tagName !== "TEXTAREA" && box.isContentEditable;
+    }
+
+    // The text in the note box, one line per paragraph.
+    function readNoteBox(box) {
+      if (!box) return "";
+      if (!isEditorBox(box)) return (box.value || "").replace(/\r\n/g, "\n").trim();
+      const paras = Array.from(box.children).filter((el) => el.tagName === "P");
+      const text = paras.length
+        ? paras.map((p) => p.textContent || "").join("\n")
+        : box.textContent || "";
+      return text.trim();
+    }
+
+    // Same words, line by line. Blank lines are ignored because the editor
+    // may merge them when text is pasted.
+    function sameNote(typed, message) {
+      const lines = (v) => (v || "").split("\n").map(norm).filter(Boolean).join("\n");
+      return lines(typed) === lines(message);
+    }
+
+    // Fill in the rich-text editor the way a real paste would.
+    async function fillEditorBox(box, message) {
+      box.focus();
+      await sleep(80);
+
+      // Clear anything already there.
+      if (readNoteBox(box)) {
+        document.execCommand("selectAll", false);
+        document.execCommand("delete", false);
+        await sleep(80);
+      }
+
+      try {
+        const data = new DataTransfer();
+        data.setData("text/plain", message);
+        box.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })
+        );
+      } catch { }
+      await sleep(350);
+      if (sameNote(readNoteBox(box), message)) return true;
+
+      // Fallback: type it line by line.
+      warn("Paste did not fill the note box. Typing instead.");
+      box.focus();
+      document.execCommand("selectAll", false);
+      document.execCommand("delete", false);
+      const lines = message.split("\n");
+      lines.forEach((line, i) => {
+        if (i > 0) document.execCommand("insertParagraph", false);
+        if (line) document.execCommand("insertText", false, line);
+      });
+      await sleep(350);
+      return sameNote(readNoteBox(box), message);
     }
 
     function setNativeTextareaValue(textarea, value) {
@@ -664,37 +1019,73 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       textarea.focus();
     }
 
-    async function openConnectFlow() {
+    async function openConnectFlow(target) {
       const direct = findDirectConnectButton();
       if (direct) {
+        checkConnectElement(target, direct);
         clickLikeUser(direct, "direct-connect");
         return true;
       }
 
-      const more = findMoreButton();
-      if (!more) {
+      step("finding the … (More) button");
+      const first = findMoreButton();
+      if (!first) {
         showToast("No Connect button found");
         return false;
       }
 
-      clickLikeUser(more, "more-button");
+      const menuWithConnect = () => {
+        for (const m of getVisibleMenus()) {
+          if (findConnectInMenu(m)) return m;
+        }
+        return null;
+      };
 
-      const menu = await waitFor(
-        () => {
-          const menus = getVisibleMenus();
-          for (const m of menus) {
-            const item = findConnectInMenu(m);
-            if (item) return m;
+      // LinkedIn draws the button row twice (wide and narrow screens), so
+      // there can be more than one "…" button. Try each visible one.
+      const section = getPrimaryProfileSection();
+      const moreButtons = [first, ...queryAllDeep('button[aria-label="More"]', section || document)
+        .filter((b) => b !== first && isVisible(b))];
+
+      // New LinkedIn menus can open on "press" and close again on "click",
+      // so a full click sequence may open and shut the menu at once.
+      // Try one kind of click at a time and stop as soon as the menu is open.
+      const openers = [
+        ["plain click", (more) => more.click()],
+        ["press and release", (more) => {
+          more.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse", isPrimary: true }));
+          more.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, view: window }));
+          more.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse", isPrimary: true }));
+          more.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, view: window }));
+        }],
+        ["full click", (more) => clickLikeUser(more, "more-button")],
+        ["keyboard Enter", (more) => {
+          more.focus();
+          more.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", code: "Enter" }));
+        }]
+      ];
+
+      let menu = null;
+      tryButtons: for (const [i, more] of moreButtons.entries()) {
+        for (const [name, open] of openers) {
+          step(`opening the … menu (button ${i + 1} of ${moreButtons.length}, ${name})`);
+          try { more.scrollIntoView({ block: "center" }); } catch { }
+          open(more);
+          menu = await waitFor(menuWithConnect, "visible-menu-with-connect", 1800, 100);
+          if (menu) break tryButtons;
+
+          // If a menu did open but has no Connect, there is nothing more to try.
+          if (more.getAttribute("aria-expanded") === "true") {
+            step("the … menu has no Connect option");
+            showToast("More menu opened, but Connect not found");
+            return false;
           }
-          return null;
-        },
-        "visible-menu-with-connect",
-        5000,
-        120
-      );
+        }
+      }
 
       if (!menu) {
-        showToast("More menu opened, but Connect not found");
+        step("the … menu did not open");
+        showToast("Could not open the More menu");
         return false;
       }
 
@@ -704,11 +1095,12 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         return false;
       }
 
+      checkConnectElement(target, connectItem);
       clickLikeUser(connectItem, "menu-connect");
       return true;
     }
 
-    async function ensureInviteTextareaOpen() {
+    async function ensureInviteTextareaOpen(target) {
       let textarea = findTextarea();
       if (textarea) return textarea;
 
@@ -730,30 +1122,50 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         150
       );
 
-      if (!firstState) return null;
+      if (!firstState) {
+        step("waiting for the invite popup");
+        return null;
+      }
 
       if (firstState.type === "textarea") {
         return firstState.el;
       }
 
-      const addBtn = findAddNoteButtonExact();
-      if (addBtn) {
-        clickLikeUser(addBtn, "add-note-button");
-        await sleep(1200);
+      step("checking who the invite is for");
+      checkInviteModal(target);
 
-        textarea = await waitFor(() => findTextarea(), "linkedin-note-textarea", 12000, 150);
-        return textarea;
+      step("clicking Add a note");
+      const addBtn = findAddNoteButtonExact();
+      if (!addBtn) return null;
+      if (addBtn.getAttribute("aria-disabled") === "true" || addBtn.disabled) {
+        step("Add a note is greyed out (no free notes left?)");
+        return null;
       }
 
-      return null;
+      clickLikeUser(addBtn, "add-note-button");
+      textarea = await waitFor(() => findTextarea(), "linkedin-note-textarea", 4000, 150);
+
+      // If the first click did nothing, try a plain click once.
+      const stillThere = !textarea && findAddNoteButtonExact();
+      if (stillThere) {
+        warn("Add a note did not open the note box. Clicking again.");
+        stillThere.click();
+        textarea = await waitFor(() => findTextarea(), "linkedin-note-textarea", 8000, 150);
+      }
+
+      if (!textarea) step("waiting for the note box to open");
+      return textarea;
     }
 
-    async function pasteMessage(message) {
-      const textarea = await ensureInviteTextareaOpen();
+    async function pasteMessage(message, target) {
+      const textarea = await ensureInviteTextareaOpen(target);
       if (!textarea) {
         showToast("Invitation text box not found");
         return false;
       }
+
+      step("typing the note");
+      if (isEditorBox(textarea)) return fillEditorBox(textarea, message);
 
       setNativeTextareaValue(textarea, message);
       await sleep(350);
@@ -780,18 +1192,30 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       return ok;
     }
 
-    async function runFlow(message) {
+    async function runFlow(message, target) {
       const alreadyOpen = findTextarea();
       if (!alreadyOpen) {
-        const opened = await openConnectFlow();
+        const opened = await openConnectFlow(target);
         if (!opened) return false;
         await sleep(1000);
       }
 
-      return pasteMessage(message);
+      return pasteMessage(message, target);
     }
 
-    async function clickSendAfterPaste() {
+    // Last check, right before Send. Returns "" when it is safe to send.
+    function sendBlocker(built) {
+      if (!built.target.confirmed) return "recipient_not_confirmed";
+      if (!isStillTarget(built.target)) return "profile_changed";
+      if (!built.message || built.message.length > NOTE_LIMIT) return "message_too_long";
+      const box = findTextarea();
+      const typed = readNoteBox(box);
+      const same = isEditorBox(box) ? sameNote(typed, built.message) : typed === built.message;
+      if (!same) return "message_changed";
+      return "";
+    }
+
+    async function clickSendAfterPaste(built) {
       const sendBtn = await waitFor(
         () => {
           const b = findSendInviteButton();
@@ -802,29 +1226,85 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         150
       );
 
-      if (!sendBtn) return false;
+      if (!sendBtn) return { ok: false, reason: "send_button_not_found" };
+
+      const { running } = await sendToBackground({ type: "NAMEPASTE_ANY_BATCH_RUNNING" });
+      if (!running) return { ok: false, reason: "stopped" };
+
+      const blocker = sendBlocker(built);
+      if (blocker) return { ok: false, reason: blocker };
+
       clickLikeUser(sendBtn, "send-invite");
-      return true;
+
+      const closed = await waitFor(() => !findTextarea(), "invite-closed", 6000, 150);
+      return closed ? { ok: true } : { ok: false, reason: "send_not_confirmed" };
+    }
+
+    function checkSkipStatus() {
+      const section = getPrimaryProfileSection();
+      if (!section) return { shouldSkip: false };
+
+      const elements = queryAllDeep("button, a, span, div", section).filter(isVisible);
+
+      // 1. Check for Pending invitation
+      for (const el of elements) {
+        const text = getText(el);
+        const aria = getAria(el);
+        if (
+          text === "pending" ||
+          text === "invitation sent" ||
+          text === "invited" ||
+          aria.includes("pending") ||
+          aria.includes("invitation sent")
+        ) {
+          return { shouldSkip: true, reason: "pending", userReason: "pending invitation" };
+        }
+      }
+
+      // 2. Check for 1st degree connection (already connected)
+      for (const el of elements) {
+        const text = norm(el.textContent || el.innerText || "").trim().toLowerCase();
+        if (
+          text === "1st" ||
+          text === "· 1st" ||
+          text === "1st degree connection" ||
+          text.includes("1st degree connection")
+        ) {
+          return { shouldSkip: true, reason: "already_connected", userReason: "already connected" };
+        }
+      }
+
+      return { shouldSkip: false };
     }
 
     async function runBatchStep() {
-      const fullName = await waitFor(() => getProfileName(), "profile-name", 15000, 250);
+      step("reading the profile name");
+      const fullName = await waitFor(() => getConfirmedProfileName(), "profile-name", 15000, 250);
       if (!fullName) {
         return { ok: false, reason: "no_profile_name" };
       }
 
+      const skipCheck = checkSkipStatus();
+      if (skipCheck.shouldSkip) {
+        log("Skipping profile:", fullName, "Reason:", skipCheck.reason);
+        return { ok: true, skipped: true, reason: skipCheck.reason };
+      }
+
+      step("writing the message");
       const built = await generateMessageFromStorage();
-      if (!built) return { ok: false, reason: "no_message" };
+      if (!built.ok || built.skipped) return built;
 
       await copyToClipboard(built.message);
 
-      const pasted = await runFlow(built.message);
+      step("opening Connect");
+      const pasted = await runFlow(built.message, built.target);
       if (!pasted) return { ok: false, reason: "paste_failed" };
 
       await sleep(400);
 
-      const sent = await clickSendAfterPaste();
-      if (!sent) return { ok: false, reason: "send_button_not_found" };
+      step("clicking Send");
+      const sent = await clickSendAfterPaste(built);
+      if (!sent.ok) return sent;
 
       await sleep(800);
       return { ok: true };
@@ -852,48 +1332,105 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
       btn.style.boxShadow = "0 8px 24px rgba(0,0,0,.18)";
     }
 
+    const FAIL_TEXT = {
+      disabled: "Extension disabled",
+      no_template: "Save a template first",
+      no_api_key: "Add your Claude API key first",
+      bad_api_key: "Claude rejected the API key",
+      no_description: "Add your description first",
+      no_profile_name: "Profile name not found",
+      no_experience: "Experience section not found",
+      profile_changed: "Profile changed. Try again",
+      message_too_long: "Message is over 300 characters",
+      unfilled_placeholder: "Template has an unknown placeholder",
+      ai_message_failed_checks: "AI message failed the safety checks",
+      refresh_required: "Extension reloaded. Refresh this page.",
+      paste_failed: "Could not fill in the note",
+      send_button_not_found: "Send button not found",
+      send_not_confirmed: "LinkedIn did not confirm the invite was sent",
+      recipient_not_confirmed: "Could not confirm who the invite is for",
+      message_changed: "The note changed before sending",
+      stopped: "Batch was stopped",
+      wrong_person: "Stopped: invitation is for someone else"
+    };
+
+    function failText(reason) {
+      return FAIL_TEXT[reason] || "Failed: " + (reason || "unknown");
+    }
+
+    // Returns { ok: true, message, target } or { ok: false, reason }.
     async function generateMessageFromStorage() {
-      const { enabled = true, template = "" } = await storageGet({
+      const { enabled, template, mode } = await storageGet({
         enabled: true,
-        template: ""
+        template: "",
+        mode: "static"
       });
 
-      if (!enabled) {
-        showToast("Extension disabled");
-        return null;
+      if (!enabled) return { ok: false, fatal: true, reason: "disabled" };
+
+      const fullName = getConfirmedProfileName();
+      const firstName = firstNameFromFull(fullName);
+      const slug = currentSlug();
+      if (!fullName || !firstName || !slug) return { ok: false, reason: "no_profile_name" };
+
+      const target = { fullName, slug, confirmed: false };
+      let message;
+
+      if (mode === "custom") {
+        const headline = getHeadline();
+        step("loading Experience");
+        const experienceLines = await loadExperienceLines();
+        // The header can take a moment to redraw after scrolling back up.
+        if (!(await waitFor(() => isStillTarget(target), "profile-header", 3000))) {
+          return { ok: false, reason: "profile_changed" };
+        }
+        if (!experienceLines.length) return { ok: false, reason: "no_experience" };
+        const about = await readAbout();
+
+        step("asking Claude");
+        showToast("Writing message...");
+        const reply = await sendToBackground({
+          type: "NAMEPASTE_GENERATE",
+          profile: { fullName, firstName, headline, about, experienceLines }
+        });
+        if (!reply.ok) return reply;
+        // Not someone who hires for the roles you want: skip without inviting.
+        if (reply.skipped) return { ok: true, skipped: true, reason: reply.reason, problem: reply.problem };
+        if (!isStillTarget(target)) return { ok: false, reason: "profile_changed" };
+        message = reply.message;
+      } else {
+        if (!template.trim()) return { ok: false, fatal: true, reason: "no_template" };
+        message = buildMessage(template, fullName).message;
+        if (/\{\s*\w+\s*\}/.test(message)) {
+          return { ok: false, fatal: true, reason: "unfilled_placeholder" };
+        }
       }
 
-      if (!template.trim()) {
-        showToast("Save a template first");
-        return null;
-      }
-
-      const fullName = getProfileName();
-      if (!fullName) {
-        showToast("Profile name not found");
-        return null;
-      }
-
-      const built = buildMessage(template, fullName);
+      if (!message || message.length > NOTE_LIMIT) return { ok: false, reason: "message_too_long" };
 
       await storageSet({
-        latest_full_name: built.full,
-        latest_first_name: built.first,
-        latest_message: built.message,
+        latest_full_name: fullName,
+        latest_first_name: firstName,
+        latest_message: message,
         latest_updated_at: new Date().toISOString()
       });
 
-      return built;
+      return { ok: true, message, target };
     }
 
-    async function handleAutofillMessage(message) {
+    async function handleAutofillMessage(message, target) {
       if (!message || !norm(message)) {
         showToast("Message is empty");
         return { ok: false, reason: "empty_message" };
       }
 
+      if (message.length > NOTE_LIMIT) {
+        showToast(failText("message_too_long"));
+        return { ok: false, reason: "message_too_long" };
+      }
+
       await copyToClipboard(message);
-      const ok = await runFlow(message);
+      const ok = await runFlow(message, target);
 
       if (ok) {
         showToast("Message pasted");
@@ -920,14 +1457,23 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
 
         try {
           const built = await generateMessageFromStorage();
-          if (!built) return;
+          if (built.skipped) {
+            showToast("Not a fit: " + (built.problem || "hires for other roles"), 6000);
+            return;
+          }
+          if (!built.ok) {
+            showToast(failText(built.reason));
+            return;
+          }
 
-          await handleAutofillMessage(built.message);
+          await handleAutofillMessage(built.message, built.target);
         } catch (e) {
           error("Fatal click error", e);
 
           if (isExtensionContextInvalid(e)) {
             showToast("Extension reloaded. Refresh this page.");
+          } else if (e?.message === "wrong_person") {
+            showToast(failText("wrong_person"));
           } else {
             showToast("Script error");
           }
@@ -957,10 +1503,14 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
     }
 
     async function updatePreview() {
-      const { enabled = true, template = "" } = await storageGet({
+      const { enabled = true, template = "", mode } = await storageGet({
         enabled: true,
-        template: ""
+        template: "",
+        mode: "static"
       });
+
+      // Custom messages are written only when asked for, so there is no preview.
+      if (mode === "custom") return;
 
       const fullName = getProfileName();
       const { message, full, first } = buildMessage(template, fullName);
@@ -1006,16 +1556,38 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
             (async () => {
               try {
                 showToast("Batch: working...");
+                batchStep = "";
                 const result = await runBatchStep();
-                if (result.ok) showToast("Batch: sent");
-                else showToast("Batch: " + (result.reason || "failed"));
+                result.step = batchStep;
+                result.name = getConfirmedProfileName() || nameFromTitle();
+                if (result.ok) {
+                  if (result.skipped) {
+                    showToast(`Batch: skipped (${{
+                      already_connected: "connected",
+                      pending: "pending",
+                      not_a_fit: "not a fit: " + (result.problem || "hires for other roles")
+                    }[result.reason] || result.reason})`, result.reason === "not_a_fit" ? 6000 : undefined);
+                  } else {
+                    showToast("Batch: sent");
+                  }
+                } else {
+                  warn("Batch step failed:", result.reason, "while", batchStep, result.problem || result.error || "");
+                  showToast(`Batch v${extVersion()}: ${failText(result.reason)} (while ${batchStep})`, 15000);
+                }
                 sendResponse(result);
               } catch (e) {
-                if (isExtensionContextInvalid(e)) {
-                  sendResponse({ ok: false, reason: "refresh_required" });
-                } else {
-                  sendResponse({ ok: false, reason: "exception", error: String(e) });
-                }
+                const reason = isExtensionContextInvalid(e)
+                  ? "refresh_required"
+                  : e?.message === "wrong_person" ? "wrong_person" : "exception";
+                warn("Batch step failed:", reason, "while", batchStep, e);
+                showToast(`Batch v${extVersion()}: ${failText(reason)} (while ${batchStep})`, 15000);
+                sendResponse({
+                  ok: false,
+                  reason,
+                  step: batchStep,
+                  name: getConfirmedProfileName() || nameFromTitle(),
+                  error: String(e)
+                });
               }
             })();
 
@@ -1023,6 +1595,216 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
           }
         });
       } catch { }
+    }
+
+    function shouldShowWithdrawButton() {
+      return /linkedin\.com\/mynetwork\/invitation-manager\/sent/i.test(location.href);
+    }
+
+    function findListWithdrawButtons() {
+      const all = Array.from(document.querySelectorAll('[aria-label^="Withdraw invitation sent to "]'));
+      return all.filter(el => {
+        const insideModal = el.closest('[data-sdui-screen*="WithdrawConfirmationDialog"]') ||
+                            el.closest('.artdeco-modal') ||
+                            el.closest('[role="dialog"]');
+        return !insideModal;
+      });
+    }
+
+    function findModalWithdrawButton() {
+      const modal = document.querySelector('[data-sdui-screen*="WithdrawConfirmationDialog"]') ||
+                    document.querySelector('.artdeco-modal') ||
+                    document.querySelector('[role="dialog"]');
+      if (!modal) return null;
+      const buttons = Array.from(modal.querySelectorAll('button'));
+      return buttons.find(btn => btn.textContent.trim() === "Withdraw");
+    }
+
+    function getPeopleCount() {
+      const elements = Array.from(document.querySelectorAll('a[href*="/invitation-manager/sent"]'));
+      for (const el of elements) {
+        const text = (el.textContent || "").trim();
+        if (text.includes("People") && text.includes("(")) {
+          const match = text.match(/People\s*\(?([0-9,]+)\)?/i);
+          if (match) {
+            return parseInt(match[1].replace(/,/g, ""), 10);
+          }
+        }
+      }
+      return null;
+    }
+
+    let isWithdrawing = false;
+
+    async function startWithdrawalLoop(btn) {
+      try {
+        let count = 0;
+        while (isWithdrawing) {
+          // 1. Double check if URL has changed away from /sent/
+          if (!shouldShowWithdrawButton()) {
+            window.location.href = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
+            break;
+          }
+
+          // 2. Check the People count to see if we reached 0
+          const peopleCount = getPeopleCount();
+          if (peopleCount !== null && peopleCount === 0) {
+            // Settle check: wait 2.5 seconds and verify to avoid loading state race conditions
+            await sleep(2500);
+            if (!shouldShowWithdrawButton()) {
+              window.location.href = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
+              break;
+            }
+            const doubleCheckCount = getPeopleCount();
+            if (doubleCheckCount === 0) {
+              showToast("Success! All invitations have been withdrawn.");
+              await storageSet({ withdraw_all_running: false });
+              isWithdrawing = false;
+              break;
+            }
+          }
+
+          const listButtons = findListWithdrawButtons();
+          if (listButtons.length === 0) {
+            window.scrollTo(0, document.body.scrollHeight);
+            await sleep(1500);
+
+            const listButtonsRetry = findListWithdrawButtons();
+            if (listButtonsRetry.length === 0) {
+              window.scrollTo(0, 0);
+              await sleep(500);
+              window.scrollTo(0, document.body.scrollHeight);
+              await sleep(1500);
+
+              const listButtonsRetry2 = findListWithdrawButtons();
+              if (listButtonsRetry2.length === 0) {
+                showToast("Refreshing page to load more...");
+                window.location.reload();
+                break;
+              }
+            }
+            continue;
+          }
+
+          const listBtn = listButtons[0];
+          clickLikeUser(listBtn, "list-withdraw");
+
+          const modalBtn = await waitFor(
+            () => findModalWithdrawButton(),
+            "withdraw-confirmation-modal-button",
+            5000,
+            150
+          );
+
+          if (!isWithdrawing) break;
+
+          if (modalBtn) {
+            clickLikeUser(modalBtn, "modal-confirm-withdraw");
+            count++;
+            btn.textContent = `Stop (${count})`;
+            await sleep(1000);
+          } else {
+            showToast("Modal did not load. Retrying...");
+            await sleep(1000);
+          }
+        }
+      } catch (e) {
+        console.error("[NamePaste Helper] Withdraw error", e);
+        showToast("An error occurred during withdrawal");
+      } finally {
+        if (!isWithdrawing) {
+          await storageSet({ withdraw_all_running: false });
+          btn.textContent = "Withdraw All";
+          btn.style.background = "#ef4444";
+          btn.style.opacity = "1";
+          btn.style.boxShadow = "0 8px 24px rgba(239, 68, 68, 0.25)";
+        }
+      }
+    }
+
+    function createWithdrawButton() {
+      const btn = document.createElement("button");
+      btn.id = WITHDRAW_UI_ID;
+      btn.type = "button";
+      btn.textContent = "Withdraw All";
+      btn.setAttribute("aria-label", "Withdraw all sent invitations");
+      
+      btn.style.position = "fixed";
+      btn.style.left = "24px";
+      btn.style.top = "50%";
+      btn.style.transform = "translateY(-50%)";
+      btn.style.zIndex = "2147483647";
+      btn.style.background = "#ef4444";
+      btn.style.color = "#fff";
+      btn.style.border = "none";
+      btn.style.borderRadius = "10px";
+      btn.style.padding = "10px 14px";
+      btn.style.fontSize = "12px";
+      btn.style.fontWeight = "700";
+      btn.style.fontFamily = "Arial, sans-serif";
+      btn.style.cursor = "pointer";
+      btn.style.boxShadow = "0 8px 24px rgba(239, 68, 68, 0.25)";
+      btn.style.transition = "all 0.2s ease";
+
+      btn.addEventListener("click", async () => {
+        if (isWithdrawing) {
+          isWithdrawing = false;
+          await storageSet({ withdraw_all_running: false });
+          btn.textContent = "Stopping...";
+          btn.style.opacity = "0.7";
+          return;
+        }
+
+        isWithdrawing = true;
+        await storageSet({ withdraw_all_running: true });
+        btn.textContent = "Stop (0)";
+        btn.style.background = "#4b5563";
+        btn.style.boxShadow = "0 8px 24px rgba(0,0,0,0.15)";
+
+        startWithdrawalLoop(btn).catch((e) => {
+          console.error("[NamePaste Helper] Manual loop error", e);
+        });
+      });
+
+      return btn;
+    }
+
+    function ensureWithdrawButton() {
+      const existing = document.getElementById(WITHDRAW_UI_ID);
+
+      if (!shouldShowWithdrawButton()) {
+        if (existing) {
+          existing.remove();
+        }
+        return;
+      }
+
+      if (existing) return;
+      if (!document.body) return;
+
+      const btn = createWithdrawButton();
+      document.body.appendChild(btn);
+    }
+
+    async function checkAutoWithdraw() {
+      const { withdraw_all_running = false } = await storageGet({ withdraw_all_running: false });
+      if (!withdraw_all_running) return;
+
+      if (shouldShowWithdrawButton()) {
+        isWithdrawing = true;
+        ensureWithdrawButton();
+        const btn = document.getElementById(WITHDRAW_UI_ID);
+        if (btn) {
+          btn.textContent = "Stop (0)";
+          btn.style.background = "#4b5563";
+          btn.style.boxShadow = "0 8px 24px rgba(0,0,0,0.15)";
+          startWithdrawalLoop(btn).catch((e) => {
+            console.error("[NamePaste Helper] Auto loop error", e);
+          });
+        }
+      } else {
+        window.location.href = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
+      }
     }
 
     function observeUrlChanges() {
@@ -1033,6 +1815,8 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
           lastHref = location.href;
           setTimeout(() => {
             ensureButton();
+            ensureWithdrawButton();
+            checkAutoWithdraw().catch(() => {});
             updatePreview().catch(() => { });
           }, 500);
         }
@@ -1057,8 +1841,8 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
         queryAllDeep,
         runTest: async () => {
           const built = await generateMessageFromStorage();
-          if (!built) return false;
-          const res = await handleAutofillMessage(built.message);
+          if (!built.ok || built.skipped) return false;
+          const res = await handleAutofillMessage(built.message, built.target);
           return res.ok;
         }
       };
@@ -1067,6 +1851,8 @@ if (window.__NAMEPASTE_HELPER_LOADED__) {
     async function boot() {
       await waitFor(() => document.body, "document.body", 8000, 50);
       ensureButton();
+      ensureWithdrawButton();
+      checkAutoWithdraw().catch(() => {});
       installMessageListener();
       observeUrlChanges();
       exposeDebugApi();

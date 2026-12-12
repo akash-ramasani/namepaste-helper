@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NamePaste Helper",
-  "version": "3.5.0",
+  "version": "3.9.0",
   "description": "Copy personalized LinkedIn messages instantly.",
   "permissions": [
     "storage",
@@ -9,7 +9,8 @@
     "scripting"
   ],
   "host_permissions": [
-    "https://www.linkedin.com/*"
+    "https://www.linkedin.com/*",
+    "https://api.anthropic.com/*"
   ],
   "icons": {
     "16": "icons/icon16.png",
@@ -33,7 +34,8 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.linkedin.com/in/*"
+        "https://www.linkedin.com/in/*",
+        "https://www.linkedin.com/mynetwork/invitation-manager/*"
       ],
       "js": [
         "content.js"

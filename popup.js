@@ -2,128 +2,201 @@ const tplEl = document.getElementById("tpl");
 const enabledEl = document.getElementById("enabled");
 const saveBtn = document.getElementById("save");
 const exampleBtn = document.getElementById("example");
-const previewEl = document.getElementById("preview");
 const statusPill = document.getElementById("statusPill");
-const copyBtn = document.getElementById("copyFromPopup");
-const refreshBtn = document.getElementById("refresh");
 const batchStartBtn = document.getElementById("batchStart");
 const batchStopBtn = document.getElementById("batchStop");
 const listStartBtn = document.getElementById("listStart");
 const listStopBtn = document.getElementById("listStop");
 const listPagesEl = document.getElementById("listPages");
+const charCountEl = document.getElementById("charCount");
+
+const descriptionEl = document.getElementById("description");
+const apiKeyEl = document.getElementById("apiKey");
+const saveCustomBtn = document.getElementById("saveCustom");
+const templateCard = document.getElementById("templateCard");
+const customCard = document.getElementById("customCard");
+const modeEls = [...document.querySelectorAll('input[name="mode"]')];
+
+const NOTE_LIMIT = 300;
 
 let isEditingTemplate = false;
 
-function setStatus(text) {
-  statusPill.textContent = text;
+function getMode() {
+  return modeEls.find((el) => el.checked)?.value || "static";
 }
 
-function getStorage(defaults) {
-  return new Promise((resolve) => {
-    chrome.storage.sync.get(defaults, (res) => {
-      if (chrome.runtime.lastError) {
-        resolve({ ...defaults });
-        return;
-      }
-      resolve({ ...defaults, ...(res || {}) });
-    });
+function showMode(mode) {
+  for (const el of modeEls) el.checked = el.value === mode;
+  templateCard.hidden = mode === "custom";
+  customCard.hidden = mode !== "custom";
+  document.getElementById("apiKeyCard").hidden = mode !== "custom";
+  autoResizeTextarea();
+}
+
+// Saves everything on screen, so a batch never runs with old text.
+async function saveAll() {
+  await chrome.storage.sync.set({
+    enabled: !!enabledEl.checked,
+    template: tplEl.value.trim(),
+    mode: getMode()
   });
+  await chrome.storage.local.set({
+    ai_description: descriptionEl.value.trim(),
+    ai_api_key: apiKeyEl.value.trim()
+  });
+}
+
+// What is still missing before a batch can start ("" if nothing).
+function missingSetting() {
+  if (getMode() === "custom") {
+    if (!descriptionEl.value.trim()) return "Add description";
+    if (!apiKeyEl.value.trim()) return "Add API key";
+    return "";
+  }
+  return tplEl.value.trim() ? "" : "Add a template";
+}
+
+async function readyToStart() {
+  const missing = missingSetting();
+  if (missing) {
+    setStatus(missing);
+    return false;
+  }
+  await saveAll();
+  return true;
+}
+
+function setStatus(text) {
+  statusPill.textContent = text;
+  
+  // Reset all status color classes
+  statusPill.classList.remove("status-emerald", "status-amber", "status-rose", "status-loading");
+  
+  const textLower = text.toLowerCase();
+  
+  // Toggle loading spinner animation
+  if (
+    textLower.includes("starting") ||
+    textLower.includes("stopping") ||
+    textLower.includes("working")
+  ) {
+    statusPill.classList.add("status-loading");
+  }
+  
+  // Categorize status text to match premium status colors
+  if (
+    textLower.includes("ready") ||
+    textLower.includes("pasted") ||
+    textLower.includes("saved") ||
+    textLower.includes("running") ||
+    textLower.includes("pages")
+  ) {
+    statusPill.classList.add("status-emerald");
+  } else if (
+    textLower.includes("disabled") ||
+    textLower.includes("stopped") ||
+    textLower.includes("error") ||
+    textLower.includes("failed") ||
+    textLower.includes("refresh")
+  ) {
+    statusPill.classList.add("status-rose");
+  } else {
+    statusPill.classList.add("status-amber");
+  }
+}
+
+function updateCharCount() {
+  const len = tplEl.value.length;
+  charCountEl.textContent = `${len}/${NOTE_LIMIT}`;
+  charCountEl.classList.toggle("over-limit", len > NOTE_LIMIT);
+}
+
+// Height the template text needs, measured even while its card is hidden.
+function templateHeight() {
+  const probe = tplEl.cloneNode(false);
+  probe.removeAttribute("id");
+  probe.value = tplEl.value;
+  const host = tplEl.offsetParent ? tplEl.parentElement : descriptionEl.parentElement;
+  const width = (tplEl.offsetParent ? tplEl : descriptionEl).clientWidth;
+  if (!width) return 60;
+  probe.style.cssText = `position:absolute;visibility:hidden;height:auto;min-height:60px;width:${width}px;`;
+  host.appendChild(probe);
+  const h = probe.scrollHeight;
+  probe.remove();
+  return h;
+}
+
+// The template box grows with its text. The description box is never
+// smaller than the template box, and grows too if its own text is longer.
+function autoResizeTextarea() {
+  const tplH = templateHeight();
+  tplEl.style.height = tplH + "px";
+  descriptionEl.style.minHeight = tplH + "px";
+  descriptionEl.style.height = "auto";
+  descriptionEl.style.height = descriptionEl.scrollHeight + "px";
 }
 
 function loadSettingsOnce() {
   chrome.storage.sync.get(
     {
       template: "",
-      enabled: true
+      enabled: true,
+      mode: "static"
     },
     (res) => {
+      showMode(res.mode);
       enabledEl.checked = !!res.enabled;
 
       if (!isEditingTemplate) {
         tplEl.value = res.template || "";
       }
+      
+      updateCharCount();
+      autoResizeTextarea();
 
       setStatus(res.enabled ? "Ready" : "Disabled");
     }
   );
-}
 
-function loadPreviewOnly() {
-  chrome.storage.sync.get(
-    {
-      latest_full_name: "",
-      latest_message: "",
-      enabled: true
-    },
-    (res) => {
-      if (!res.enabled) {
-        setStatus("Disabled");
-      } else if (res.latest_full_name) {
-        setStatus("Ready");
-      } else {
-        setStatus("Waiting");
-      }
-
-      previewEl.value = res.latest_message || "";
-    }
-  );
-}
-
-function saveTemplate() {
-  const enabled = !!enabledEl.checked;
-  const template = (tplEl.value || "").trim();
-
-  chrome.storage.sync.set({ enabled, template }, () => {
-    setStatus("Saved");
-    setTimeout(() => {
-      loadPreviewOnly();
-      setStatus(enabled ? "Ready" : "Disabled");
-    }, 150);
+  chrome.storage.local.get({ ai_description: "", ai_api_key: "" }, (res) => {
+    descriptionEl.value = res.ai_description;
+    apiKeyEl.value = res.ai_api_key;
+    autoResizeTextarea();
   });
 }
 
-async function copyText(text) {
+async function saveAndShow() {
   try {
-    await navigator.clipboard.writeText(text);
-    return true;
+    await saveAll();
+    setStatus("Saved");
+    setTimeout(() => setStatus(enabledEl.checked ? "Ready" : "Disabled"), 800);
   } catch {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.left = "-9999px";
-      ta.style.top = "-9999px";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return !!ok;
-    } catch {
-      return false;
-    }
+    setStatus("Save failed");
   }
 }
 
-async function getActiveLinkedInTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  const tab = tabs[0];
-
-  if (!tab || !tab.id) return null;
-  if (!tab.url || !/^https:\/\/www\.linkedin\.com\/in\//i.test(tab.url)) return null;
-
-  return tab;
+for (const el of modeEls) {
+  el.addEventListener("change", () => {
+    showMode(getMode());
+    chrome.storage.sync.set({ mode: getMode() });
+  });
 }
+
+descriptionEl.addEventListener("input", autoResizeTextarea);
 
 tplEl.addEventListener("input", () => {
   isEditingTemplate = true;
+  updateCharCount();
+  autoResizeTextarea();
 });
 
 tplEl.addEventListener("blur", () => {
   isEditingTemplate = false;
 });
 
-saveBtn.addEventListener("click", saveTemplate);
+saveBtn.addEventListener("click", saveAndShow);
+saveCustomBtn.addEventListener("click", saveAndShow);
+document.getElementById("saveKey").addEventListener("click", saveAndShow);
 
 enabledEl.addEventListener("change", () => {
   chrome.storage.sync.set({ enabled: !!enabledEl.checked }, () => {
@@ -136,77 +209,18 @@ exampleBtn.addEventListener("click", () => {
     "Hi {FirstName} - I’m Akash, founder of Job Watch.\n\n" +
     "We help students land interviews by automating their job search (AI + human ops). Early users are already seeing meaningfully higher response rates vs standard applications (~5–10%).";
   isEditingTemplate = true;
-});
-
-refreshBtn.addEventListener("click", loadPreviewOnly);
-
-copyBtn.addEventListener("click", async () => {
-  try {
-    setStatus("Working");
-
-    const { enabled, latest_message } = await getStorage({
-      enabled: true,
-      latest_message: ""
-    });
-
-    if (!enabled) {
-      setStatus("Disabled");
-      return;
-    }
-
-    if (!latest_message) {
-      setStatus("No message");
-      return;
-    }
-
-    await copyText(latest_message);
-
-    const tab = await getActiveLinkedInTab();
-    if (!tab) {
-      setStatus("Open profile");
-      return;
-    }
-
-    chrome.tabs.sendMessage(
-      tab.id,
-      {
-        type: "NAMEPASTE_AUTOFILL",
-        message: latest_message
-      },
-      (response) => {
-        if (chrome.runtime.lastError) {
-          console.error("[NamePaste Helper]", chrome.runtime.lastError.message);
-          setStatus("Refresh page");
-          return;
-        }
-
-        if (response?.ok) {
-          setStatus("Pasted");
-        } else if (response?.reason === "refresh_required") {
-          setStatus("Refresh page");
-        } else {
-          setStatus("Paste failed");
-        }
-
-        setTimeout(loadPreviewOnly, 400);
-      }
-    );
-  } catch (e) {
-    console.error("[NamePaste Helper]", e);
-    setStatus("Error");
-  }
+  updateCharCount();
+  autoResizeTextarea();
 });
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
-    loadPreviewOnly();
     refreshBatchStatus();
     refreshListBatchStatus();
   }
 });
 
 window.addEventListener("focus", () => {
-  loadPreviewOnly();
   refreshBatchStatus();
   refreshListBatchStatus();
 });
@@ -242,6 +256,7 @@ async function refreshBatchStatus() {
 }
 
 batchStartBtn.addEventListener("click", async () => {
+  if (!(await readyToStart())) return;
   setStatus("Starting batch...");
   const res = await sendBg({ type: "NAMEPASTE_BATCH_START" });
   if (res && res.ok) {
@@ -277,6 +292,7 @@ async function refreshListBatchStatus() {
 }
 
 listStartBtn.addEventListener("click", async () => {
+  if (!(await readyToStart())) return;
   const pages = Math.max(1, Math.min(100, parseInt(listPagesEl.value, 10) || 10));
   setStatus("Starting list batch...");
   const res = await sendBg({ type: "NAMEPASTE_LISTBATCH_START", pages });
@@ -299,6 +315,7 @@ listStopBtn.addEventListener("click", async () => {
 });
 
 loadSettingsOnce();
-loadPreviewOnly();
 refreshBatchStatus();
 refreshListBatchStatus();
+// Shows which version is loaded, to check the reload worked.
+document.getElementById("appVersion").textContent = "v" + chrome.runtime.getManifest().version;

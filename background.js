@@ -1,7 +1,17 @@
+importScripts("ai.js");
+
 const PREFIX = "[NamePaste Helper BG]";
+
+// Keep the API key away from scripts running on web pages.
+chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+
 const LINKEDIN_PROFILE_RE = /^https:\/\/www\.linkedin\.com\/in\//i;
 const LINKEDIN_SEARCH_PEOPLE_RE = /^https:\/\/www\.linkedin\.com\/search\/results\/people\//i;
 const STEP_DELAY_MS = 1200;
+// A profile that has not finished by then is closed and counted as failed.
+const PROFILE_TIMEOUT_MS = 90000;
+// How long a failed tab stays open so its reason can be read.
+const FAILED_TAB_CLOSE_MS = 4000;
 const LOAD_TIMEOUT_MS = 20000;
 const PROFILE_LOAD_TIMEOUT_MS = 25000;
 const PROFILE_SETTLE_MS = 1500;
@@ -40,6 +50,56 @@ function sendMessageSafe(tabId, msg) {
   });
 }
 
+// Tabs opened before the extension was reloaded still run the old copy of
+// content.js, which can't answer. Load the new copy and ask again.
+async function runOnProfileTab(tabId) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(
+      () => resolve({ ok: false, reason: "timed_out", timedOut: true }),
+      PROFILE_TIMEOUT_MS
+    );
+  });
+  const result = await Promise.race([runOnProfileTabNoTimeout(tabId), timeout]);
+  clearTimeout(timer);
+  await recordResult(tabId, result);
+  return result;
+}
+
+async function runOnProfileTabNoTimeout(tabId) {
+  const msg = { type: "NAMEPASTE_BATCH_RUN" };
+  let result = await sendMessageSafe(tabId, msg);
+  if (result?.reason === "no_receiver") {
+    log("Tab did not answer. Loading the script into it.", tabId);
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+      await new Promise((r) => setTimeout(r, 1500));
+      result = await sendMessageSafe(tabId, msg);
+    } catch (e) {
+      result = { ok: false, reason: "could_not_load_script", error: String(e) };
+    }
+  }
+  return result;
+}
+
+// The last few results, shown in the popup.
+async function recordResult(tabId, result) {
+  let url = "";
+  try { url = (await chrome.tabs.get(tabId)).url || ""; } catch {}
+  const entry = {
+    at: new Date().toISOString(),
+    url,
+    name: result?.name || "",
+    ok: !!result?.ok,
+    skipped: !!result?.skipped,
+    reason: result?.reason || "",
+    step: result?.step || "",
+    detail: result?.problem || result?.error || ""
+  };
+  const { batch_log = [] } = await chrome.storage.local.get({ batch_log: [] });
+  await chrome.storage.local.set({ batch_log: [entry, ...batch_log].slice(0, 20) });
+}
+
 function waitForTabComplete(tabId, timeoutMs = LOAD_TIMEOUT_MS) {
   return new Promise((resolve) => {
     let done = false;
@@ -67,10 +127,27 @@ function waitForTabComplete(tabId, timeoutMs = LOAD_TIMEOUT_MS) {
   });
 }
 
+// Tabs that failed are left open so you can see why. Remember them so the
+// batch does not come back to them.
+async function getFailedTabs() {
+  const { batch_failed_tabs = [] } = await chrome.storage.local.get({ batch_failed_tabs: [] });
+  return batch_failed_tabs;
+}
+
+async function addFailedTab(tabId) {
+  const failed = await getFailedTabs();
+  await chrome.storage.local.set({ batch_failed_tabs: [...failed, tabId] });
+}
+
+function stepFailed(result) {
+  return !result?.ok && !result?.skipped;
+}
+
 async function findNextProfileTabInWindow(windowId, excludeTabId) {
   const tabs = await chrome.tabs.query({ windowId });
+  const failed = await getFailedTabs();
   const profileTabs = tabs
-    .filter((t) => t.id !== excludeTabId && isLinkedInProfileTab(t))
+    .filter((t) => t.id !== excludeTabId && !failed.includes(t.id) && isLinkedInProfileTab(t))
     .sort((a, b) => a.index - b.index);
 
   if (!profileTabs.length) return null;
@@ -89,18 +166,22 @@ async function findNextProfileTabInWindow(windowId, excludeTabId) {
   return profileTabs[0];
 }
 
-async function activateAndCloseThenContinue(currentTabId, currentWindowId) {
+async function activateAndCloseThenContinue(currentTabId, currentWindowId, keepCurrent = false) {
   const next = await findNextProfileTabInWindow(currentWindowId, currentTabId);
 
   if (!next) {
     log("No more LinkedIn profile tabs in window. Stopping batch.");
     await setBatchRunning(false);
-    try { await chrome.tabs.remove(currentTabId); } catch {}
+    if (!keepCurrent) {
+      try { await chrome.tabs.remove(currentTabId); } catch {}
+    }
     return;
   }
 
   try { await chrome.tabs.update(next.id, { active: true }); } catch {}
-  try { await chrome.tabs.remove(currentTabId); } catch {}
+  if (!keepCurrent) {
+    try { await chrome.tabs.remove(currentTabId); } catch {}
+  }
 
   await waitForTabComplete(next.id);
   await new Promise((r) => setTimeout(r, 700));
@@ -125,7 +206,7 @@ async function runStepOnTab(tabId, windowId) {
   if (!(await getBatchRunning())) return;
 
   log("Sending BATCH_RUN to tab", tabId);
-  const result = await sendMessageSafe(tabId, { type: "NAMEPASTE_BATCH_RUN" });
+  const result = await runOnProfileTab(tabId);
   log("BATCH_RUN result:", result);
 
   if (!(await getBatchRunning())) {
@@ -133,7 +214,20 @@ async function runStepOnTab(tabId, windowId) {
     return;
   }
 
-  await new Promise((r) => setTimeout(r, STEP_DELAY_MS));
+  if (result?.fatal) {
+    log("Stopping batch:", result.reason);
+    await setBatchRunning(false);
+    return;
+  }
+
+  const failed = stepFailed(result);
+  if (failed) await addFailedTab(tabId);
+
+  // A failed tab shows its reason for a few seconds, then closes too, so
+  // tabs don't pile up. Failures stay listed in the popup with a link.
+  // A tab that timed out closes at once, so it can't send anything late.
+  const wait = result?.timedOut ? 0 : failed ? FAILED_TAB_CLOSE_MS : STEP_DELAY_MS;
+  await new Promise((r) => setTimeout(r, wait));
 
   await activateAndCloseThenContinue(tabId, windowId);
 }
@@ -151,6 +245,7 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
           return;
         }
 
+        await chrome.storage.local.set({ batch_failed_tabs: [] });
         await setBatchRunning(true);
         sendResponse({ ok: true });
 
@@ -169,6 +264,23 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     (async () => {
       await setBatchRunning(false);
       sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (req.type === "NAMEPASTE_GENERATE") {
+    generateAiMessage(req.profile).then(
+      sendResponse,
+      (e) => sendResponse({ ok: false, reason: "ai_exception", error: String(e) })
+    );
+    return true;
+  }
+
+  // Asked right before Send is clicked, so Stop also cancels the current profile.
+  if (req.type === "NAMEPASTE_ANY_BATCH_RUNNING") {
+    (async () => {
+      const running = (await getBatchRunning()) || (await getListBatchState()).running;
+      sendResponse({ ok: true, running });
     })();
     return true;
   }
@@ -226,18 +338,67 @@ function isLinkedInSearchPeopleTab(tab) {
 }
 
 function extractProfileLinksFromDom() {
-  const anchors = document.querySelectorAll('a[href*="/in/"]');
+  const items = document.querySelectorAll('[role="listitem"]');
   const seen = new Set();
   const out = [];
 
-  for (const a of anchors) {
-    const href = a.getAttribute("href") || "";
-    const m = href.match(/^(https:\/\/www\.linkedin\.com\/in\/[^/?#]+)/i);
-    if (!m) continue;
-    const url = m[1] + "/";
-    if (seen.has(url)) continue;
-    seen.add(url);
-    out.push(url);
+  for (const item of items) {
+    const anchors = item.querySelectorAll('a[href*="/in/"]');
+    let profileUrl = null;
+    for (const a of anchors) {
+      const href = a.getAttribute("href") || "";
+      const m = href.match(/^(https:\/\/www\.linkedin\.com\/in\/[^/?#]+)/i);
+      if (m) {
+        profileUrl = m[1] + "/";
+        break;
+      }
+    }
+
+    if (!profileUrl) continue;
+    if (seen.has(profileUrl)) continue;
+
+    // Skip only people we already sent a request to (Pending) or are
+    // already connected with (1st). Everyone else is opened, even if the
+    // result shows only Follow or Message: Connect may be in their … menu.
+    let skipReason = "";
+    for (const btn of item.querySelectorAll("button, a")) {
+      const text = (btn.textContent || "").trim().toLowerCase();
+      const aria = (btn.getAttribute("aria-label") || "").toLowerCase();
+      if (text === "pending" || text === "invitation sent" || aria.startsWith("pending")) {
+        skipReason = "pending";
+        break;
+      }
+    }
+    if (!skipReason) {
+      const degree = Array.from(item.querySelectorAll("span"))
+        .map((el) => (el.textContent || "").trim())
+        .find((t) => /^[•·]\s*(1st|2nd|3rd\+?)$/i.test(t));
+      if (degree && /1st/i.test(degree)) skipReason = "already connected";
+    }
+
+    if (skipReason) {
+      console.log("[NamePaste Helper BG] Skipping", skipReason + ":", profileUrl);
+      seen.add(profileUrl);
+      continue;
+    }
+
+    seen.add(profileUrl);
+    out.push(profileUrl);
+  }
+
+  // Fallback only when the page has no result list at all. If every person
+  // on the page was skipped, the list is just empty: open nobody.
+  if (items.length === 0) {
+    const anchors = document.querySelectorAll('a[href*="/in/"]');
+    for (const a of anchors) {
+      const href = a.getAttribute("href") || "";
+      const m = href.match(/^(https:\/\/www\.linkedin\.com\/in\/[^/?#]+)/i);
+      if (!m) continue;
+      const url = m[1] + "/";
+      if (seen.has(url)) continue;
+      seen.add(url);
+      out.push(url);
+    }
   }
 
   return out;
@@ -298,8 +459,18 @@ async function openProfileTabAndRun(profileUrl, searchWindowId) {
 
   await new Promise((r) => setTimeout(r, PROFILE_SETTLE_MS));
 
-  const result = await sendMessageSafe(tab.id, { type: "NAMEPASTE_BATCH_RUN" });
+  const result = await runOnProfileTab(tab.id);
   console.log(PREFIX, "profile result", profileUrl, result);
+
+  // A fatal problem (like no API key) stops everything: leave the tab open.
+  if (result?.fatal) return result;
+
+  // A failed tab shows its reason for a few seconds, then closes too.
+  if (stepFailed(result)) {
+    await new Promise((r) => setTimeout(r, FAILED_TAB_CLOSE_MS));
+    try { await chrome.tabs.remove(tab.id); } catch {}
+    return result;
+  }
 
   await new Promise((r) => setTimeout(r, STEP_DELAY_MS));
 
@@ -345,7 +516,11 @@ async function runListBatch() {
       const stillRunning = (await getListBatchState()).running;
       if (!stillRunning) return;
 
-      await openProfileTabAndRun(url, state.searchWindowId);
+      const result = await openProfileTabAndRun(url, state.searchWindowId);
+      if (result?.fatal) {
+        await stopListBatch(result.reason);
+        return;
+      }
     }
 
     const after = await getListBatchState();
