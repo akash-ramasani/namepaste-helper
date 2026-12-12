@@ -1,4 +1,8 @@
+const shared = NamePasteShared;
+const PROVIDERS = shared.PROVIDERS;
+
 const tplEl = document.getElementById("tpl");
+const subjectEl = document.getElementById("subject");
 const enabledEl = document.getElementById("enabled");
 const saveBtn = document.getElementById("save");
 const exampleBtn = document.getElementById("example");
@@ -9,51 +13,148 @@ const listStartBtn = document.getElementById("listStart");
 const listStopBtn = document.getElementById("listStop");
 const listPagesEl = document.getElementById("listPages");
 const charCountEl = document.getElementById("charCount");
-
-const descriptionEl = document.getElementById("description");
-const apiKeyEl = document.getElementById("apiKey");
-const saveCustomBtn = document.getElementById("saveCustom");
-const templateCard = document.getElementById("templateCard");
-const customCard = document.getElementById("customCard");
+const aiHintEl = document.getElementById("aiHint");
+const aiPromptsEl = document.getElementById("aiPrompts");
+const tabEls = [...document.querySelectorAll(".tab")];
 const modeEls = [...document.querySelectorAll('input[name="mode"]')];
 
-const NOTE_LIMIT = 300;
+const aiBodyEl = document.getElementById("aiBody");
+const aiToggleBtn = document.getElementById("aiToggle");
+const providerEl = document.getElementById("provider");
+const apiKeyEl = document.getElementById("apiKey");
+const apiKeyLabelEl = document.getElementById("apiKeyLabel");
+const modelEl = document.getElementById("model");
+const descriptionEl = document.getElementById("description");
 
-let isEditingTemplate = false;
-
-function getMode() {
-  return modeEls.find((el) => el.checked)?.value || "static";
+function blankTemplate() {
+  return { subject: "", body: "", prompts: {} };
 }
 
-function showMode(mode) {
-  for (const el of modeEls) el.checked = el.value === mode;
-  templateCard.hidden = mode === "custom";
-  customCard.hidden = mode !== "custom";
-  document.getElementById("apiKeyCard").hidden = mode !== "custom";
-  autoResizeTextarea();
+// Everything typed in the popup. Each message type keeps its own templates,
+// so switching between Static and Custom (AI) never overwrites the other.
+// Only the template for the chosen type and tab is on screen.
+const templates = {
+  static: { connect: blankTemplate(), inmail: blankTemplate() },
+  custom: { connect: blankTemplate(), inmail: blankTemplate() }
+};
+
+const ai = {
+  provider: "anthropic",
+  keys: { anthropic: "", openai: "", gemini: "" },
+  models: { anthropic: "", openai: "", gemini: "" },
+  description: ""
+};
+
+// Which template the tabs show: "connect" or "inmail".
+let kind = "connect";
+// The AI settings open by themselves in Custom (AI). null = not chosen by hand.
+let aiOpenChoice = null;
+// The {AI} tags the prompt boxes were last drawn for.
+let shownTags = "";
+
+const EXAMPLES = {
+  static: {
+    connect: {
+      body:
+        "Hi {FirstName} - I’m Akash, founder of Job Watch.\n\n" +
+        "We help students land interviews by automating their job search (AI + human ops). Early users are already seeing meaningfully higher response rates vs standard applications (~5–10%)."
+    },
+    inmail: {
+      subject: "Quick question, {FirstName}",
+      body:
+        "Hi {FirstName},\n\n" +
+        "I’m Akash, founder of Job Watch. We help students land interviews by automating their job search (AI + human ops).\n\n" +
+        "Would you be open to a 15-minute chat next week?\n\n" +
+        "Thanks,\nAkash"
+    }
+  },
+  custom: {
+    connect: {
+      body: "Hi {FirstName}, I’m Akash, founder of Job Watch.\n\n{AI1}\n\nOpen to a quick chat?",
+      prompts: {
+        AI1:
+          "One short sentence, under 120 characters, on why their current role or team makes them a good person for me to talk to. Use only what their profile says."
+      }
+    },
+    inmail: {
+      subject: "Quick question about {AI1}",
+      body:
+        "Hi {FirstName},\n\n" +
+        "I’m Akash, founder of Job Watch. We help students land interviews by automating their job search (AI + human ops).\n\n" +
+        "{AI2}\n\n" +
+        "Would you be open to a 15-minute chat next week?\n\n" +
+        "Thanks,\nAkash",
+      prompts: {
+        AI1: "The name of the company they work at now, and nothing else. If there is none, write: your work",
+        AI2:
+          "Two sentences that connect what they do in their current role to why I am writing to them. Use only what their profile says."
+      }
+    }
+  }
+};
+
+function getMode() {
+  return modeEls.find((el) => el.checked)?.value === "custom" ? "custom" : "static";
+}
+
+function current() {
+  return templates[getMode()][kind];
+}
+
+function tagsOf(tpl) {
+  return shared.findTags(tpl.subject, tpl.body);
+}
+
+// The prompts that belong to tags still in the template.
+function usedPrompts(tpl) {
+  const out = {};
+  for (const tag of tagsOf(tpl)) {
+    const prompt = (tpl.prompts[tag] || "").trim();
+    if (prompt) out[tag] = prompt;
+  }
+  return out;
 }
 
 // Saves everything on screen, so a batch never runs with old text.
 async function saveAll() {
+  const s = templates.static;
+  const c = templates.custom;
   await chrome.storage.sync.set({
     enabled: !!enabledEl.checked,
-    template: tplEl.value.trim(),
-    mode: getMode()
+    mode: getMode(),
+    template: s.connect.body.trim(),
+    inmail_subject: s.inmail.subject.trim(),
+    inmail_body: s.inmail.body.trim(),
+    ai_template: c.connect.body.trim(),
+    ai_inmail_subject: c.inmail.subject.trim(),
+    ai_inmail_body: c.inmail.body.trim(),
+    ai_prompts_connect: usedPrompts(c.connect),
+    ai_prompts_inmail: usedPrompts(c.inmail)
   });
-  await chrome.storage.local.set({
-    ai_description: descriptionEl.value.trim(),
-    ai_api_key: apiKeyEl.value.trim()
-  });
+
+  const local = { ai_provider: ai.provider, ai_description: ai.description.trim() };
+  for (const [id, info] of Object.entries(PROVIDERS)) {
+    local[info.keyField] = ai.keys[id].trim();
+    local[info.modelField] = ai.models[id].trim();
+  }
+  await chrome.storage.local.set(local);
 }
 
 // What is still missing before a batch can start ("" if nothing).
+// A batch sends connection notes, so only that template is checked.
 function missingSetting() {
-  if (getMode() === "custom") {
-    if (!descriptionEl.value.trim()) return "Add description";
-    if (!apiKeyEl.value.trim()) return "Add API key";
-    return "";
+  if (getMode() !== "custom") {
+    return templates.static.connect.body.trim() ? "" : "Add a template";
   }
-  return tplEl.value.trim() ? "" : "Add a template";
+
+  const tpl = templates.custom.connect;
+  const tags = tagsOf(tpl);
+  if (tpl.body.trim() && !tags.length) return "";
+  if (!ai.keys[ai.provider].trim()) return "Add API key";
+  // With no template the AI writes the whole note from the description.
+  if (!tpl.body.trim()) return ai.description.trim() ? "" : "Add description";
+  const noPrompt = tags.find((tag) => !(tpl.prompts[tag] || "").trim());
+  return noPrompt ? `Add prompt for {${noPrompt}}` : "";
 }
 
 async function readyToStart() {
@@ -68,12 +169,12 @@ async function readyToStart() {
 
 function setStatus(text) {
   statusPill.textContent = text;
-  
+
   // Reset all status color classes
   statusPill.classList.remove("status-emerald", "status-amber", "status-rose", "status-loading");
-  
+
   const textLower = text.toLowerCase();
-  
+
   // Toggle loading spinner animation
   if (
     textLower.includes("starting") ||
@@ -82,7 +183,7 @@ function setStatus(text) {
   ) {
     statusPill.classList.add("status-loading");
   }
-  
+
   // Categorize status text to match premium status colors
   if (
     textLower.includes("ready") ||
@@ -106,62 +207,158 @@ function setStatus(text) {
 }
 
 function updateCharCount() {
-  const len = tplEl.value.length;
-  charCountEl.textContent = `${len}/${NOTE_LIMIT}`;
-  charCountEl.classList.toggle("over-limit", len > NOTE_LIMIT);
+  const tpl = current();
+  const limit = shared.LIMITS[kind].body;
+  const hasTags = getMode() === "custom" && tagsOf(tpl).length > 0;
+  // The AI's text is added later, so only your own text can be counted.
+  const len = (hasTags ? shared.stripTags(tpl.body) : tpl.body).length;
+  charCountEl.textContent = `${len}/${limit}` + (hasTags ? " + AI" : "");
+  charCountEl.classList.toggle("over-limit", len > limit);
 }
 
-// Height the template text needs, measured even while its card is hidden.
-function templateHeight() {
-  const probe = tplEl.cloneNode(false);
-  probe.removeAttribute("id");
-  probe.value = tplEl.value;
-  const host = tplEl.offsetParent ? tplEl.parentElement : descriptionEl.parentElement;
-  const width = (tplEl.offsetParent ? tplEl : descriptionEl).clientWidth;
-  if (!width) return 60;
-  probe.style.cssText = `position:absolute;visibility:hidden;height:auto;min-height:60px;width:${width}px;`;
-  host.appendChild(probe);
-  const h = probe.scrollHeight;
-  probe.remove();
-  return h;
+// Text boxes grow with their text. A hidden box has no height to measure,
+// so this runs again whenever one is shown.
+function autoResize(el) {
+  if (!el.offsetParent) return;
+  el.style.height = "auto";
+  el.style.height = Math.max(60, el.scrollHeight) + "px";
 }
 
-// The template box grows with its text. The description box is never
-// smaller than the template box, and grows too if its own text is longer.
-function autoResizeTextarea() {
-  const tplH = templateHeight();
-  tplEl.style.height = tplH + "px";
-  descriptionEl.style.minHeight = tplH + "px";
-  descriptionEl.style.height = "auto";
-  descriptionEl.style.height = descriptionEl.scrollHeight + "px";
+function autoResizeAll() {
+  for (const el of document.querySelectorAll("textarea")) autoResize(el);
+}
+
+// One prompt box for each {AI} tag in the template on screen.
+function renderPrompts() {
+  const tpl = current();
+  const tags = getMode() === "custom" ? tagsOf(tpl) : [];
+  const key = `${getMode()}/${kind}/${tags.join(",")}`;
+  // Redraw only when the tags change, so typing never loses its place.
+  if (key === shownTags) return;
+  shownTags = key;
+
+  aiPromptsEl.textContent = "";
+  for (const tag of tags) {
+    const row = document.createElement("div");
+    row.className = "prompt-row";
+
+    const label = document.createElement("label");
+    label.className = "prompt-tag";
+    label.textContent = `{${tag}}`;
+    label.htmlFor = `prompt-${tag}`;
+
+    const box = document.createElement("textarea");
+    box.id = `prompt-${tag}`;
+    box.maxLength = 600;
+    box.placeholder = `What should the AI write in place of {${tag}}?`;
+    box.style.minHeight = "60px";
+    box.style.overflowY = "hidden";
+    box.value = tpl.prompts[tag] || "";
+    box.addEventListener("input", () => {
+      tpl.prompts[tag] = box.value;
+      autoResize(box);
+    });
+
+    row.append(label, box);
+    aiPromptsEl.appendChild(row);
+  }
+}
+
+function renderAiSettings() {
+  const info = PROVIDERS[ai.provider];
+  providerEl.value = ai.provider;
+  apiKeyLabelEl.textContent = `${info.label} API key`;
+  apiKeyEl.placeholder = info.keyHint;
+  apiKeyEl.value = ai.keys[ai.provider];
+  modelEl.placeholder = `${info.defaultModel} (default)`;
+  modelEl.value = ai.models[ai.provider];
+  descriptionEl.value = ai.description;
+
+  const open = aiOpenChoice ?? getMode() === "custom";
+  aiBodyEl.hidden = !open;
+  aiToggleBtn.textContent = open ? "Hide" : "Show";
+  aiToggleBtn.setAttribute("aria-expanded", String(open));
+}
+
+// Draws the template for the chosen message type and tab.
+function render() {
+  const mode = getMode();
+  const tpl = current();
+  const inmail = kind === "inmail";
+
+  for (const tab of tabEls) {
+    const active = tab.dataset.kind === kind;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+
+  subjectEl.hidden = !inmail;
+  subjectEl.value = tpl.subject;
+  tplEl.value = tpl.body;
+
+  if (mode === "custom") {
+    tplEl.placeholder = inmail
+      ? "Your message, with {AI1}, {AI2}... where the AI should write."
+      : "Your note, with {AI1}, {AI2}... where the AI should write. Leave it empty and the AI writes the whole note from your description.";
+  } else {
+    tplEl.placeholder = inmail
+      ? "e.g. Hi {FirstName}, I'd like to ask you about..."
+      : "e.g. Hi {FirstName}, let's connect!";
+  }
+  aiHintEl.hidden = mode !== "custom";
+
+  renderPrompts();
+  renderAiSettings();
+  updateCharCount();
+  autoResizeAll();
 }
 
 function loadSettingsOnce() {
-  chrome.storage.sync.get(
-    {
-      template: "",
-      enabled: true,
-      mode: "static"
-    },
-    (res) => {
-      showMode(res.mode);
-      enabledEl.checked = !!res.enabled;
+  const syncDefaults = {
+    enabled: true,
+    mode: "static",
+    template: "",
+    inmail_subject: "",
+    inmail_body: "",
+    ai_template: "",
+    ai_inmail_subject: "",
+    ai_inmail_body: "",
+    ai_prompts_connect: {},
+    ai_prompts_inmail: {}
+  };
 
-      if (!isEditingTemplate) {
-        tplEl.value = res.template || "";
-      }
-      
-      updateCharCount();
-      autoResizeTextarea();
+  chrome.storage.sync.get(syncDefaults, (res) => {
+    for (const el of modeEls) el.checked = el.value === (res.mode === "custom" ? "custom" : "static");
+    enabledEl.checked = !!res.enabled;
 
-      setStatus(res.enabled ? "Ready" : "Disabled");
+    templates.static.connect.body = res.template || "";
+    templates.static.inmail.subject = res.inmail_subject || "";
+    templates.static.inmail.body = res.inmail_body || "";
+    templates.custom.connect.body = res.ai_template || "";
+    templates.custom.connect.prompts = { ...(res.ai_prompts_connect || {}) };
+    templates.custom.inmail.subject = res.ai_inmail_subject || "";
+    templates.custom.inmail.body = res.ai_inmail_body || "";
+    templates.custom.inmail.prompts = { ...(res.ai_prompts_inmail || {}) };
+
+    render();
+    setStatus(res.enabled ? "Ready" : "Disabled");
+  });
+
+  const localDefaults = { ai_provider: "anthropic", ai_description: "" };
+  for (const info of Object.values(PROVIDERS)) {
+    localDefaults[info.keyField] = "";
+    localDefaults[info.modelField] = "";
+  }
+
+  chrome.storage.local.get(localDefaults, (res) => {
+    ai.provider = PROVIDERS[res.ai_provider] ? res.ai_provider : "anthropic";
+    ai.description = res.ai_description || "";
+    for (const [id, info] of Object.entries(PROVIDERS)) {
+      ai.keys[id] = res[info.keyField] || "";
+      ai.models[id] = res[info.modelField] || "";
     }
-  );
-
-  chrome.storage.local.get({ ai_description: "", ai_api_key: "" }, (res) => {
-    descriptionEl.value = res.ai_description;
-    apiKeyEl.value = res.ai_api_key;
-    autoResizeTextarea();
+    renderAiSettings();
+    autoResizeAll();
   });
 }
 
@@ -177,26 +374,58 @@ async function saveAndShow() {
 
 for (const el of modeEls) {
   el.addEventListener("change", () => {
-    showMode(getMode());
+    render();
     chrome.storage.sync.set({ mode: getMode() });
   });
 }
 
-descriptionEl.addEventListener("input", autoResizeTextarea);
+for (const tab of tabEls) {
+  tab.addEventListener("click", () => {
+    kind = tab.dataset.kind === "inmail" ? "inmail" : "connect";
+    render();
+  });
+}
 
 tplEl.addEventListener("input", () => {
-  isEditingTemplate = true;
+  current().body = tplEl.value;
+  renderPrompts();
   updateCharCount();
-  autoResizeTextarea();
+  autoResizeAll();
 });
 
-tplEl.addEventListener("blur", () => {
-  isEditingTemplate = false;
+subjectEl.addEventListener("input", () => {
+  current().subject = subjectEl.value;
+  renderPrompts();
+  updateCharCount();
+  autoResizeAll();
+});
+
+providerEl.addEventListener("change", () => {
+  ai.provider = PROVIDERS[providerEl.value] ? providerEl.value : "anthropic";
+  renderAiSettings();
+});
+
+apiKeyEl.addEventListener("input", () => {
+  ai.keys[ai.provider] = apiKeyEl.value;
+});
+
+modelEl.addEventListener("input", () => {
+  ai.models[ai.provider] = modelEl.value;
+});
+
+descriptionEl.addEventListener("input", () => {
+  ai.description = descriptionEl.value;
+  autoResize(descriptionEl);
+});
+
+aiToggleBtn.addEventListener("click", () => {
+  aiOpenChoice = aiBodyEl.hidden;
+  renderAiSettings();
+  autoResizeAll();
 });
 
 saveBtn.addEventListener("click", saveAndShow);
-saveCustomBtn.addEventListener("click", saveAndShow);
-document.getElementById("saveKey").addEventListener("click", saveAndShow);
+document.getElementById("saveAi").addEventListener("click", saveAndShow);
 
 enabledEl.addEventListener("change", () => {
   chrome.storage.sync.set({ enabled: !!enabledEl.checked }, () => {
@@ -205,12 +434,13 @@ enabledEl.addEventListener("change", () => {
 });
 
 exampleBtn.addEventListener("click", () => {
-  tplEl.value =
-    "Hi {FirstName} - I’m Akash, founder of Job Watch.\n\n" +
-    "We help students land interviews by automating their job search (AI + human ops). Early users are already seeing meaningfully higher response rates vs standard applications (~5–10%).";
-  isEditingTemplate = true;
-  updateCharCount();
-  autoResizeTextarea();
+  const example = EXAMPLES[getMode()][kind];
+  const tpl = current();
+  tpl.subject = example.subject || "";
+  tpl.body = example.body;
+  tpl.prompts = { ...tpl.prompts, ...(example.prompts || {}) };
+  shownTags = "";
+  render();
 });
 
 document.addEventListener("visibilitychange", () => {

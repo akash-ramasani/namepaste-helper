@@ -1,8 +1,8 @@
-importScripts("ai.js");
+importScripts("shared.js", "ai.js");
 
 const PREFIX = "[NamePaste Helper BG]";
 
-// Keep the API key away from scripts running on web pages.
+// Keep the API keys away from scripts running on web pages.
 chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 
 const LINKEDIN_PROFILE_RE = /^https:\/\/www\.linkedin\.com\/in\//i;
@@ -72,7 +72,7 @@ async function runOnProfileTabNoTimeout(tabId) {
   if (result?.reason === "no_receiver") {
     log("Tab did not answer. Loading the script into it.", tabId);
     try {
-      await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["shared.js", "content.js"] });
       await new Promise((r) => setTimeout(r, 1500));
       result = await sendMessageSafe(tabId, msg);
     } catch (e) {
@@ -268,8 +268,19 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     return true;
   }
 
+  // With a template, the AI writes only its {AI1}, {AI2}... slots.
+  // Without one, it writes the whole connection note.
   if (req.type === "NAMEPASTE_GENERATE") {
-    generateAiMessage(req.profile).then(
+    (req.template ? generateSlotMessage(req) : generateAiMessage(req.profile)).then(
+      sendResponse,
+      (e) => sendResponse({ ok: false, reason: "ai_exception", error: String(e) })
+    );
+    return true;
+  }
+
+  // Mood buttons on the messaging page.
+  if (req.type === "NAMEPASTE_SUGGEST_REPLY") {
+    generateChatReply(req).then(
       sendResponse,
       (e) => sendResponse({ ok: false, reason: "ai_exception", error: String(e) })
     );

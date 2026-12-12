@@ -606,11 +606,7 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
     function buildMessage(template, fullName) {
       const full = norm(fullName);
       const first = firstNameFromFull(full) || "there";
-      const message = (template || "")
-        .replace(/\{FirstName\}/g, first)
-        .replace(/\{Name\}/g, first)
-        .replace(/\{FullName\}/g, full)
-        .trim();
+      const message = NamePasteShared.fillNames(template, first, full).trim();
 
       return { full, first, message };
     }
@@ -993,7 +989,9 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
     function setNativeTextareaValue(textarea, value) {
       textarea.focus();
 
-      const prototype = window.HTMLTextAreaElement.prototype;
+      const prototype = textarea.tagName === "INPUT"
+        ? window.HTMLInputElement.prototype
+        : window.HTMLTextAreaElement.prototype;
       const valueSetter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
 
       if (valueSetter) valueSetter.call(textarea, value);
@@ -1203,6 +1201,128 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
       return pasteMessage(message, target);
     }
 
+    // ---- InMail / message box ----
+    // Opens the profile's message box and fills it in. It never sends:
+    // the message is always left for you to read and send yourself.
+
+    // What this script last typed, so pressing the button again replaces
+    // its own text but never a draft you wrote.
+    let lastFilledMessage = "";
+    let lastFilledSubject = "";
+
+    function findMessageButton() {
+      const section = getPrimaryProfileSection();
+      if (!section) return null;
+      return getClickableCandidates(section).find(
+        (el) => getText(el) === "message" || /^message\b/.test(getAria(el))
+      ) || null;
+    }
+
+    // Only LinkedIn's message boxes. The invitation note, comment boxes
+    // and search fields must never match.
+    function findMessageBoxes() {
+      const found = new Set();
+      const selector = '.msg-form__contenteditable, [contenteditable="true"][role="textbox"]';
+      for (const el of queryAllDeep(selector)) {
+        if (!el.isContentEditable || !isVisible(el)) continue;
+        if (!el.closest('[class*="msg-"]')) continue;
+        found.add(el);
+      }
+      return [...found];
+    }
+
+    // The part of the page that belongs to one message box: the smallest
+    // block around it that shows the recipient's name. Returns null if the
+    // name is not there, so a box for someone else is never filled in.
+    function messageBoxRoot(box, target, allBoxes) {
+      const names = [...new Set([nameKey(target.fullName), nameKey(target.titleName)])].filter(Boolean);
+      if (!names.length) return null;
+      const profileNameEl = findProfileNameElement();
+      // Text already in the box does not count as showing the name.
+      const own = nameKey(box.innerText || "");
+
+      for (let cur = box.parentElement; cur; cur = cur.parentElement) {
+        if (cur === document.body || cur.tagName === "MAIN") break;
+        if (profileNameEl && cur.contains(profileNameEl)) break;
+        if (allBoxes.some((b) => b !== box && cur.contains(b))) break;
+        let text = nameKey(cur.innerText || cur.textContent || "");
+        if (own) text = text.split(own).join(" ");
+        text = ` ${text} `;
+        if (names.some((n) => text.includes(` ${n} `))) return cur;
+      }
+      return null;
+    }
+
+    function findConfirmedMessageBox(target) {
+      const boxes = findMessageBoxes();
+      for (const box of boxes) {
+        const root = messageBoxRoot(box, target, boxes);
+        if (root) return { box, root };
+      }
+      return null;
+    }
+
+    function findSubjectInput(root) {
+      const selector =
+        'input[name="subject"], input.msg-form__subject, ' +
+        'input[placeholder*="Subject" i], input[aria-label*="Subject" i]';
+      return queryAllDeep(selector, root).find(isVisible) || null;
+    }
+
+    async function fillMessageBox(box, message) {
+      if (await fillEditorBox(box, message)) return true;
+
+      // Last resort: write the paragraphs in directly, then tell LinkedIn.
+      box.textContent = "";
+      for (const line of message.split("\n")) {
+        const p = document.createElement("p");
+        if (line) p.textContent = line;
+        else p.appendChild(document.createElement("br"));
+        box.appendChild(p);
+      }
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+      box.focus();
+      await sleep(300);
+      return sameNote(readNoteBox(box), message);
+    }
+
+    async function runInMailFlow(built) {
+      const { target, message, subject } = built;
+
+      let found = findConfirmedMessageBox(target);
+      if (!found) {
+        step("opening the message box");
+        const button = findMessageButton();
+        if (!button) return { ok: false, reason: "no_message_button" };
+        const before = findMessageBoxes().length;
+        clickLikeUser(button, "profile-message");
+        found = await waitFor(() => findConfirmedMessageBox(target), "message-box", 8000, 200);
+        if (!found) {
+          const opened = findMessageBoxes().length > before;
+          return { ok: false, reason: opened ? "message_box_not_confirmed" : "message_box_not_found" };
+        }
+      }
+
+      const { box, root } = found;
+      const typed = readNoteBox(box);
+      if (typed && !(lastFilledMessage && sameNote(typed, lastFilledMessage))) {
+        return { ok: false, reason: "message_box_not_empty" };
+      }
+
+      step("typing the message");
+      // Only InMail has a subject line. A normal message box has none.
+      const subjectInput = subject ? findSubjectInput(root) : null;
+      if (subjectInput && (!subjectInput.value.trim() || subjectInput.value === lastFilledSubject)) {
+        setNativeTextareaValue(subjectInput, subject);
+        lastFilledSubject = subject;
+        await sleep(150);
+      }
+
+      if (!(await fillMessageBox(box, message))) return { ok: false, reason: "paste_failed" };
+      lastFilledMessage = message;
+      return { ok: true, subjectSkipped: !!subject && !subjectInput };
+    }
+
     // Last check, right before Send. Returns "" when it is safe to send.
     function sendBlocker(built) {
       if (!built.target.confirmed) return "recipient_not_confirmed";
@@ -1314,12 +1434,18 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
       return /linkedin\.com\/in\//i.test(location.href);
     }
 
+    function stylePanel(panel) {
+      panel.style.position = "fixed";
+      panel.style.left = "24px";
+      panel.style.top = "50%";
+      panel.style.transform = "translateY(-50%)";
+      panel.style.zIndex = "2147483647";
+      panel.style.display = "flex";
+      panel.style.flexDirection = "column";
+      panel.style.gap = "8px";
+    }
+
     function styleButton(btn) {
-      btn.style.position = "fixed";
-      btn.style.left = "24px";
-      btn.style.top = "50%";
-      btn.style.transform = "translateY(-50%)";
-      btn.style.zIndex = "2147483647";
       btn.style.background = "#6366f1";
       btn.style.color = "#fff";
       btn.style.border = "none";
@@ -1335,8 +1461,15 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
     const FAIL_TEXT = {
       disabled: "Extension disabled",
       no_template: "Save a template first",
-      no_api_key: "Add your Claude API key first",
-      bad_api_key: "Claude rejected the API key",
+      no_inmail_template: "Save an InMail template first",
+      no_api_key: "Add your AI API key first",
+      bad_api_key: "The AI provider rejected the API key",
+      no_ai_prompt: "Add a prompt for every AI tag",
+      no_room_for_ai: "The template leaves no room for the AI text",
+      ai_tags_in_static: "Template has AI tags. Switch to Custom (AI)",
+      incomplete_profile: "Could not read enough of the profile",
+      ai_network_error: "Could not reach the AI provider",
+      ai_bad_reply: "The AI reply could not be read",
       no_description: "Add your description first",
       no_profile_name: "Profile name not found",
       no_experience: "Experience section not found",
@@ -1351,62 +1484,133 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
       recipient_not_confirmed: "Could not confirm who the invite is for",
       message_changed: "The note changed before sending",
       stopped: "Batch was stopped",
-      wrong_person: "Stopped: invitation is for someone else"
+      wrong_person: "Stopped: invitation is for someone else",
+      empty_message: "Message is empty",
+      no_message_button: "No Message button found",
+      message_box_not_found: "The message box did not open",
+      message_box_not_confirmed: "Could not confirm the message box is for this person",
+      message_box_not_empty: "The message box already has text"
     };
 
     function failText(reason) {
       return FAIL_TEXT[reason] || "Failed: " + (reason || "unknown");
     }
 
-    // Returns { ok: true, message, target } or { ok: false, reason }.
-    async function generateMessageFromStorage() {
-      const { enabled, template, mode } = await storageGet({
+    // The reason, with the AI's own explanation when there is one.
+    function failDetail(result) {
+      const text = failText(result?.reason);
+      return result?.problem ? `${text}: ${result.problem}` : text;
+    }
+
+    // What the AI is shown about the person. Experience loads only after
+    // scrolling, so this takes a moment.
+    async function readProfileForAi(target, needExperience) {
+      const headline = getHeadline();
+      step("loading Experience");
+      const experienceLines = await loadExperienceLines();
+      // The header can take a moment to redraw after scrolling back up.
+      if (!(await waitFor(() => isStillTarget(target), "profile-header", 3000))) {
+        return { ok: false, reason: "profile_changed" };
+      }
+      if (needExperience && !experienceLines.length) return { ok: false, reason: "no_experience" };
+      const about = await readAbout();
+      return { ok: true, headline, about, experienceLines };
+    }
+
+    // kind is "connect" (the invitation note) or "inmail".
+    // Returns { ok: true, message, subject, target } or { ok: false, reason }.
+    async function generateMessageFromStorage(kind = "connect") {
+      const cfg = await storageGet({
         enabled: true,
+        mode: "static",
         template: "",
-        mode: "static"
+        inmail_subject: "",
+        inmail_body: "",
+        ai_template: "",
+        ai_inmail_subject: "",
+        ai_inmail_body: "",
+        ai_prompts_connect: {},
+        ai_prompts_inmail: {}
       });
 
-      if (!enabled) return { ok: false, fatal: true, reason: "disabled" };
+      if (!cfg.enabled) return { ok: false, fatal: true, reason: "disabled" };
 
       const fullName = getConfirmedProfileName();
       const firstName = firstNameFromFull(fullName);
       const slug = currentSlug();
       if (!fullName || !firstName || !slug) return { ok: false, reason: "no_profile_name" };
 
-      const target = { fullName, slug, confirmed: false };
-      let message;
-
-      if (mode === "custom") {
-        const headline = getHeadline();
-        step("loading Experience");
-        const experienceLines = await loadExperienceLines();
-        // The header can take a moment to redraw after scrolling back up.
-        if (!(await waitFor(() => isStillTarget(target), "profile-header", 3000))) {
-          return { ok: false, reason: "profile_changed" };
+      const target = { fullName, slug, confirmed: false, titleName: nameFromTitle() };
+      const ai = cfg.mode === "custom";
+      const inmail = kind === "inmail";
+      // Each message type keeps its own templates.
+      const tpl = inmail
+        ? {
+          subject: String((ai ? cfg.ai_inmail_subject : cfg.inmail_subject) || ""),
+          body: String((ai ? cfg.ai_inmail_body : cfg.inmail_body) || "")
         }
-        if (!experienceLines.length) return { ok: false, reason: "no_experience" };
-        const about = await readAbout();
+        : { subject: "", body: String((ai ? cfg.ai_template : cfg.template) || "") };
+      const tags = NamePasteShared.findTags(tpl.subject, tpl.body);
+      let message;
+      let subject = "";
 
-        step("asking Claude");
+      if (ai && !inmail && !tpl.body.trim()) {
+        // No template: the AI writes the whole note from your description.
+        const read = await readProfileForAi(target, true);
+        if (!read.ok) return read;
+
+        step("asking the AI");
         showToast("Writing message...");
         const reply = await sendToBackground({
           type: "NAMEPASTE_GENERATE",
-          profile: { fullName, firstName, headline, about, experienceLines }
+          profile: {
+            fullName, firstName,
+            headline: read.headline, about: read.about, experienceLines: read.experienceLines
+          }
         });
         if (!reply.ok) return reply;
         // Not someone who hires for the roles you want: skip without inviting.
         if (reply.skipped) return { ok: true, skipped: true, reason: reply.reason, problem: reply.problem };
         if (!isStillTarget(target)) return { ok: false, reason: "profile_changed" };
         message = reply.message;
+      } else if (!tpl.body.trim()) {
+        return { ok: false, fatal: true, reason: inmail ? "no_inmail_template" : "no_template" };
+      } else if (tags.length && !ai) {
+        return { ok: false, fatal: true, reason: "ai_tags_in_static" };
+      } else if (tags.length) {
+        // Your own text stays as written. The AI writes only the {AI1},
+        // {AI2}... parts, each from its own prompt.
+        const read = await readProfileForAi(target, false);
+        if (!read.ok) return read;
+
+        step("asking the AI");
+        showToast("Writing message...");
+        const reply = await sendToBackground({
+          type: "NAMEPASTE_GENERATE",
+          kind: inmail ? "inmail" : "connect",
+          profile: {
+            fullName, firstName,
+            headline: read.headline, about: read.about, experienceLines: read.experienceLines
+          },
+          template: tpl,
+          prompts: (inmail ? cfg.ai_prompts_inmail : cfg.ai_prompts_connect) || {}
+        });
+        if (!reply.ok) return reply;
+        if (!isStillTarget(target)) return { ok: false, reason: "profile_changed" };
+        message = reply.message;
+        subject = reply.subject || "";
       } else {
-        if (!template.trim()) return { ok: false, fatal: true, reason: "no_template" };
-        message = buildMessage(template, fullName).message;
-        if (/\{\s*\w+\s*\}/.test(message)) {
+        message = buildMessage(tpl.body, fullName).message;
+        subject = buildMessage(tpl.subject, fullName).message;
+        if (/\{\s*\w+\s*\}/.test(message) || /\{\s*\w+\s*\}/.test(subject)) {
           return { ok: false, fatal: true, reason: "unfilled_placeholder" };
         }
       }
 
-      if (!message || message.length > NOTE_LIMIT) return { ok: false, reason: "message_too_long" };
+      if (!message) return { ok: false, reason: inmail ? "empty_message" : "message_too_long" };
+      if (inmail) return { ok: true, message, subject, target };
+
+      if (message.length > NOTE_LIMIT) return { ok: false, reason: "message_too_long" };
 
       await storageSet({
         latest_full_name: fullName,
@@ -1415,7 +1619,7 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
         latest_updated_at: new Date().toISOString()
       });
 
-      return { ok: true, message, target };
+      return { ok: true, message, subject, target };
     }
 
     async function handleAutofillMessage(message, target) {
@@ -1441,32 +1645,59 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
       return { ok: false, reason: "flow_failed" };
     }
 
-    function createButton() {
+    const ACTIONS = [
+      { kind: "connect", label: "Connect + Note", aria: "Open Connect and fill in your note" },
+      { kind: "inmail", label: "InMail", aria: "Open the message box and fill in your InMail" }
+    ];
+
+    // Fills in the message for you to check. Nothing here presses Send.
+    async function runAction(kind) {
+      const built = await generateMessageFromStorage(kind);
+      if (built.skipped) {
+        showToast("Not a fit: " + (built.problem || "hires for other roles"), 6000);
+        return;
+      }
+      if (!built.ok) {
+        showToast(failDetail(built), built.problem ? 8000 : undefined);
+        return;
+      }
+
+      if (kind !== "inmail") {
+        await handleAutofillMessage(built.message, built.target);
+        return;
+      }
+
+      await copyToClipboard(built.message);
+      const res = await runInMailFlow(built);
+      if (res.ok) {
+        showToast(
+          res.subjectSkipped
+            ? "Message filled (this box has no subject line). Check it, then send."
+            : "InMail filled. Check it, then send.",
+          4000
+        );
+      } else {
+        showToast(`${failText(res.reason)}. The message is copied: paste it yourself.`, 8000);
+      }
+    }
+
+    function createActionButton(action, panel) {
       const btn = document.createElement("button");
-      btn.id = UI_ID;
       btn.type = "button";
-      btn.textContent = "Copy & Paste";
-      btn.setAttribute("aria-label", "Copy and paste personalized message");
+      btn.textContent = action.label;
+      btn.setAttribute("aria-label", action.aria);
+      btn.title = action.aria;
       styleButton(btn);
 
       btn.addEventListener("click", async () => {
+        const buttons = Array.from(panel.querySelectorAll("button"));
         const oldText = btn.textContent;
-        btn.disabled = true;
+        for (const b of buttons) b.disabled = true;
         btn.textContent = "Working...";
         btn.style.opacity = "0.8";
 
         try {
-          const built = await generateMessageFromStorage();
-          if (built.skipped) {
-            showToast("Not a fit: " + (built.problem || "hires for other roles"), 6000);
-            return;
-          }
-          if (!built.ok) {
-            showToast(failText(built.reason));
-            return;
-          }
-
-          await handleAutofillMessage(built.message, built.target);
+          await runAction(action.kind);
         } catch (e) {
           error("Fatal click error", e);
 
@@ -1478,13 +1709,21 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
             showToast("Script error");
           }
         } finally {
-          btn.disabled = false;
+          for (const b of buttons) b.disabled = false;
           btn.textContent = oldText;
           btn.style.opacity = "1";
         }
       });
 
       return btn;
+    }
+
+    function createButtonPanel() {
+      const panel = document.createElement("div");
+      panel.id = UI_ID;
+      stylePanel(panel);
+      for (const action of ACTIONS) panel.appendChild(createActionButton(action, panel));
+      return panel;
     }
 
     function ensureButton() {
@@ -1498,11 +1737,12 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
       if (existing) return;
       if (!document.body) return;
 
-      const btn = createButton();
-      document.body.appendChild(btn);
+      document.body.appendChild(createButtonPanel());
     }
 
     async function updatePreview() {
+      if (!shouldShowButton()) return;
+
       const { enabled = true, template = "", mode } = await storageGet({
         enabled: true,
         template: "",
@@ -1802,7 +2042,8 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
             console.error("[NamePaste Helper] Auto loop error", e);
           });
         }
-      } else {
+      } else if (/linkedin\.com\/(in|mynetwork\/invitation-manager)\//i.test(location.href)) {
+        // Only from the pages this has always run on, not from all of LinkedIn.
         window.location.href = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
       }
     }
@@ -1838,6 +2079,8 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
         findSendWithoutNoteButtonExact,
         findSendInviteButton,
         findTextarea,
+        findMessageButton,
+        findMessageBoxes,
         queryAllDeep,
         runTest: async () => {
           const built = await generateMessageFromStorage();
