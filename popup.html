@@ -597,6 +597,98 @@
       opacity: 1;
       animation: tooltipPop 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
+    /* Tabs inside the template card */
+    .tabs {
+      display: flex;
+      gap: 4px;
+      padding: 3px;
+      background: var(--accent-soft);
+      border-radius: 8px;
+      margin-bottom: 8px;
+    }
+
+    .tab {
+      flex: 1;
+      height: 26px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-sub);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .tab:hover {
+      color: var(--accent);
+    }
+
+    .tab.active {
+      background: #ffffff;
+      color: var(--accent);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    select.input-text {
+      background: #ffffff;
+      cursor: pointer;
+    }
+
+    .field-label {
+      display: block;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-top: 10px;
+    }
+
+    .field-label:first-child {
+      margin-top: 0;
+    }
+
+    .field-label+textarea {
+      margin-top: 4px;
+    }
+
+    .hint {
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--text-sub);
+      background: var(--hint-bg);
+      border: 1px solid var(--hint-border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      margin-top: 8px;
+    }
+
+    .hint b {
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    /* One box per {AI} tag found in the template */
+    .prompt-row {
+      margin-top: 8px;
+    }
+
+    .prompt-tag {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-radius: 6px;
+      padding: 1px 6px;
+      margin-bottom: 4px;
+    }
+
+    #subject {
+      margin: 0 0 6px 0;
+    }
   </style>
 </head>
 
@@ -673,20 +765,7 @@
       </div>
     </div>
 
-    <!-- Custom (AI) Card -->
-    <div class="card" id="customCard" hidden>
-      <div class="card-header">
-        <label class="card-label" for="description">Your description</label>
-      </div>
-      <textarea id="description" maxlength="4000"
-        placeholder="Who you are, why you are reaching out, and the tone you want. Claude uses this for every message."
-        style="min-height: 60px; overflow-y: hidden;"></textarea>
-      <div class="btn-group">
-        <button class="btn btn-primary" id="saveCustom">Save</button>
-      </div>
-    </div>
-
-    <!-- Template Card -->
+    <!-- Template Card: one template per message type and per tab -->
     <div class="card" id="templateCard">
       <div class="card-header">
         <span class="card-label">Template</span>
@@ -696,25 +775,61 @@
           <button class="action-link" id="example">+ Load Example</button>
         </div>
       </div>
-      <textarea id="tpl" placeholder="e.g. Hi {FirstName}, let's connect!"
+      <div class="tabs" role="tablist" aria-label="Template for">
+        <button class="tab active" role="tab" data-kind="connect" aria-selected="true">Connection note</button>
+        <button class="tab" role="tab" data-kind="inmail" aria-selected="false">InMail</button>
+      </div>
+      <input type="text" id="subject" class="input-text" maxlength="200" autocomplete="off"
+        placeholder="Subject line" aria-label="InMail subject line" hidden />
+      <textarea id="tpl" maxlength="3000" placeholder="e.g. Hi {FirstName}, let's connect!"
         style="min-height: 60px; overflow-y: hidden;"></textarea>
+      <div class="hint" id="aiHint" hidden>Type <b>{AI1}</b>, <b>{AI2}</b>... where the AI should write, then say
+        below what each one should be. It reads the person's profile. The rest is sent exactly as you wrote it.</div>
+      <!-- Custom (AI): one prompt box per {AI} tag in the template -->
+      <div id="aiPrompts"></div>
       <div class="btn-group">
         <button class="btn btn-primary" id="save">Save Template</button>
       </div>
     </div>
 
-    <!-- Claude API key Card (only used in AI mode) -->
-    <div class="card" id="apiKeyCard" hidden>
-      <div class="card-header">
-        <label class="card-label" for="apiKey">Claude API key</label>
+    <!-- AI settings Card: used by Custom (AI) and by the reply buttons on the messaging page -->
+    <div class="card" id="aiCard">
+      <div class="card-header" style="margin-bottom: 0;">
+        <span class="card-label" style="display: inline-flex; align-items: center;">
+          AI settings
+          <span class="info-icon">?
+            <span class="tooltip-text">Used by Custom (AI) messages and by the reply buttons on LinkedIn's
+              messaging page. Keys stay in this browser.</span>
+          </span>
+        </span>
+        <button class="action-link" id="aiToggle" aria-expanded="false" aria-controls="aiBody">Show</button>
       </div>
-      <input type="password" id="apiKey" class="input-text" autocomplete="off" placeholder="sk-ant-..." style="margin-top: 0;" />
-      <div class="btn-group">
-        <button class="btn btn-primary" id="saveKey">Save Key</button>
+      <div id="aiBody" hidden style="margin-top: 8px;">
+        <label class="field-label" for="provider">Provider</label>
+        <select id="provider" class="input-text">
+          <option value="anthropic">Claude (Anthropic)</option>
+          <option value="openai">OpenAI</option>
+          <option value="gemini">Gemini (Google)</option>
+        </select>
+
+        <label class="field-label" for="apiKey" id="apiKeyLabel">Claude API key</label>
+        <input type="password" id="apiKey" class="input-text" autocomplete="off" placeholder="sk-ant-..." />
+
+        <label class="field-label" for="model">Model</label>
+        <input type="text" id="model" class="input-text" autocomplete="off" spellcheck="false" />
+
+        <label class="field-label" for="description">Your description</label>
+        <textarea id="description" maxlength="4000"
+          placeholder="Who you are, why you are reaching out, and the tone you want. The AI uses this for every message."
+          style="min-height: 60px; overflow-y: hidden;"></textarea>
+        <div class="btn-group">
+          <button class="btn btn-primary" id="saveAi">Save AI Settings</button>
+        </div>
       </div>
     </div>
 
   </div>
+  <script src="shared.js"></script>
   <script src="popup.js"></script>
 </body>
 
