@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "NamePaste Helper",
-  "version": "4.0.0",
-  "description": "Personalized LinkedIn connection notes, InMails and replies, from your own templates or with AI.",
+  "version": "4.2.0",
+  "description": "Personalized LinkedIn connection notes, InMails, replies and messages about a post, from your own templates or with AI.",
   "permissions": [
     "storage",
     "tabs",
@@ -41,10 +41,12 @@
       "js": [
         "shared.js",
         "content.js",
-        "messaging.js"
+        "messaging.js",
+        "feed.js"
       ],
       "css": [
-        "messaging.css"
+        "messaging.css",
+        "feed.css"
       ],
       "run_at": "document_idle"
     }

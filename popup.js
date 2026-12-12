@@ -14,8 +14,13 @@ const listStopBtn = document.getElementById("listStop");
 const listPagesEl = document.getElementById("listPages");
 const charCountEl = document.getElementById("charCount");
 const aiHintEl = document.getElementById("aiHint");
+const aiHintSourceEl = document.getElementById("aiHintSource");
 const aiPromptsEl = document.getElementById("aiPrompts");
-const tabEls = [...document.querySelectorAll(".tab")];
+const tplSelectEl = document.getElementById("tplSelect");
+const tplNewBtn = document.getElementById("tplNew");
+const tplDeleteBtn = document.getElementById("tplDelete");
+const tplNameRowEl = document.getElementById("tplNameRow");
+const tplNameEl = document.getElementById("tplName");
 const modeEls = [...document.querySelectorAll('input[name="mode"]')];
 
 const aiBodyEl = document.getElementById("aiBody");
@@ -33,10 +38,18 @@ function blankTemplate() {
 // Everything typed in the popup. Each message type keeps its own templates,
 // so switching between Static and Custom (AI) never overwrites the other.
 // Only the template for the chosen type and tab is on screen.
+// The templates for the Outreach button under a post do not depend on the
+// message type: they are always written with the AI where they have {AI} tags.
+// postList is the Outreach menu, in order: [{ id, name }]. You can add to it,
+// rename and delete; templates.post holds the text of each one by id.
+let postList = shared.postTemplateList(null);
 const templates = {
   static: { connect: blankTemplate(), inmail: blankTemplate() },
-  custom: { connect: blankTemplate(), inmail: blankTemplate() }
+  custom: { connect: blankTemplate(), inmail: blankTemplate() },
+  post: Object.fromEntries(postList.map((t) => [t.id, shared.postTemplate(t.id)]))
 };
+// Templates deleted since the last save, so their text is removed too.
+const deletedPostIds = new Set();
 
 const ai = {
   provider: "anthropic",
@@ -45,8 +58,11 @@ const ai = {
   description: ""
 };
 
-// Which template the tabs show: "connect" or "inmail".
+// Which template is on screen: "connect", "inmail", or "post_<id>" for one
+// of the post templates.
 let kind = "connect";
+// The options last drawn in the drop-down, to redraw only when they change.
+let shownOptions = "";
 // The AI settings open by themselves in Custom (AI). null = not chosen by hand.
 let aiOpenChoice = null;
 // The {AI} tags the prompt boxes were last drawn for.
@@ -97,8 +113,28 @@ function getMode() {
   return modeEls.find((el) => el.checked)?.value === "custom" ? "custom" : "static";
 }
 
+// The post template on screen, or "" when a profile template is.
+function postId() {
+  return kind.startsWith("post_") ? kind.slice(5) : "";
+}
+
+function postEntry() {
+  return postList.find((t) => t.id === postId()) || null;
+}
+
 function current() {
-  return templates[getMode()][kind];
+  const id = postId();
+  return id ? templates.post[id] : templates[getMode()][kind];
+}
+
+// {AI} tags work in Custom (AI), and always in a post template.
+function aiOn() {
+  return !!postId() || getMode() === "custom";
+}
+
+// A message about a post goes in the message box, like an InMail.
+function limits() {
+  return shared.LIMITS[kind === "connect" ? "connect" : "inmail"];
 }
 
 function tagsOf(tpl) {
@@ -129,8 +165,20 @@ async function saveAll() {
     ai_inmail_subject: c.inmail.subject.trim(),
     ai_inmail_body: c.inmail.body.trim(),
     ai_prompts_connect: usedPrompts(c.connect),
-    ai_prompts_inmail: usedPrompts(c.inmail)
+    ai_prompts_inmail: usedPrompts(c.inmail),
+    [shared.POST_LIST_KEY]: postList.map((t) => ({ id: t.id, name: shared.postTemplateName(t.name) || "Untitled" })),
+    ...Object.fromEntries(postList.map((t) => {
+      const tpl = templates.post[t.id];
+      return [
+        shared.postTemplateKey(t.id),
+        { subject: tpl.subject.trim(), body: tpl.body.trim(), prompts: usedPrompts(tpl) }
+      ];
+    }))
   });
+  if (deletedPostIds.size) {
+    await chrome.storage.sync.remove([...deletedPostIds].map(shared.postTemplateKey));
+    deletedPostIds.clear();
+  }
 
   const local = { ai_provider: ai.provider, ai_description: ai.description.trim() };
   for (const [id, info] of Object.entries(PROVIDERS)) {
@@ -208,8 +256,8 @@ function setStatus(text) {
 
 function updateCharCount() {
   const tpl = current();
-  const limit = shared.LIMITS[kind].body;
-  const hasTags = getMode() === "custom" && tagsOf(tpl).length > 0;
+  const limit = limits().body;
+  const hasTags = aiOn() && tagsOf(tpl).length > 0;
   // The AI's text is added later, so only your own text can be counted.
   const len = (hasTags ? shared.stripTags(tpl.body) : tpl.body).length;
   charCountEl.textContent = `${len}/${limit}` + (hasTags ? " + AI" : "");
@@ -231,7 +279,7 @@ function autoResizeAll() {
 // One prompt box for each {AI} tag in the template on screen.
 function renderPrompts() {
   const tpl = current();
-  const tags = getMode() === "custom" ? tagsOf(tpl) : [];
+  const tags = aiOn() ? tagsOf(tpl) : [];
   const key = `${getMode()}/${kind}/${tags.join(",")}`;
   // Redraw only when the tags change, so typing never loses its place.
   if (key === shownTags) return;
@@ -274,29 +322,60 @@ function renderAiSettings() {
   modelEl.value = ai.models[ai.provider];
   descriptionEl.value = ai.description;
 
-  const open = aiOpenChoice ?? getMode() === "custom";
+  const open = aiOpenChoice ?? aiOn();
   aiBodyEl.hidden = !open;
   aiToggleBtn.textContent = open ? "Hide" : "Show";
   aiToggleBtn.setAttribute("aria-expanded", String(open));
 }
 
-// Draws the template for the chosen message type and tab.
+// The drop-down: the two profile templates, then your Outreach templates.
+function renderSelect() {
+  const key = postList.map((t) => `${t.id}=${t.name}`).join("|");
+  if (key !== shownOptions) {
+    shownOptions = key;
+    tplSelectEl.textContent = "";
+    const group = (label, options) => {
+      const el = document.createElement("optgroup");
+      el.label = label;
+      for (const [value, text] of options) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        el.appendChild(option);
+      }
+      tplSelectEl.appendChild(el);
+    };
+    group("Buttons on a profile", [["connect", "Connection note"], ["inmail", "InMail"]]);
+    group("Outreach button under a post", postList.map((t) => ["post_" + t.id, t.name || "Untitled"]));
+  }
+  tplSelectEl.value = kind;
+}
+
+// Draws the template chosen in the drop-down, for the chosen message type.
 function render() {
   const mode = getMode();
   const tpl = current();
+  const post = !!postId();
   const inmail = kind === "inmail";
 
-  for (const tab of tabEls) {
-    const active = tab.dataset.kind === kind;
-    tab.classList.toggle("active", active);
-    tab.setAttribute("aria-selected", String(active));
-  }
+  renderSelect();
+  tplNameRowEl.hidden = !post;
+  // Typing in the name box redraws this; do not move the cursor while typing.
+  if (post && document.activeElement !== tplNameEl) tplNameEl.value = postEntry().name;
+  tplDeleteBtn.hidden = !post;
+  // The Outreach menu must keep at least one template.
+  tplDeleteBtn.disabled = postList.length <= 1;
+  resetDeleteButton();
+  tplNewBtn.disabled = postList.length >= shared.POST_LIST_MAX;
 
-  subjectEl.hidden = !inmail;
+  subjectEl.hidden = !inmail && !post;
   subjectEl.value = tpl.subject;
   tplEl.value = tpl.body;
 
-  if (mode === "custom") {
+  if (post) {
+    tplEl.placeholder =
+      "Your message about their post, with {AI1}, {AI2}... where the AI should write.";
+  } else if (mode === "custom") {
     tplEl.placeholder = inmail
       ? "Your message, with {AI1}, {AI2}... where the AI should write."
       : "Your note, with {AI1}, {AI2}... where the AI should write. Leave it empty and the AI writes the whole note from your description.";
@@ -305,7 +384,8 @@ function render() {
       ? "e.g. Hi {FirstName}, I'd like to ask you about..."
       : "e.g. Hi {FirstName}, let's connect!";
   }
-  aiHintEl.hidden = mode !== "custom";
+  aiHintEl.hidden = !aiOn();
+  aiHintSourceEl.textContent = post ? "their post and their profile" : "the person's profile";
 
   renderPrompts();
   renderAiSettings();
@@ -327,7 +407,10 @@ function loadSettingsOnce() {
     ai_prompts_inmail: {}
   };
 
-  chrome.storage.sync.get(syncDefaults, (res) => {
+  // Everything is read, because the names of the post templates are not
+  // known until the list of them is.
+  chrome.storage.sync.get(null, (stored) => {
+    const res = { ...syncDefaults, ...(stored || {}) };
     for (const el of modeEls) el.checked = el.value === (res.mode === "custom" ? "custom" : "static");
     enabledEl.checked = !!res.enabled;
 
@@ -339,6 +422,10 @@ function loadSettingsOnce() {
     templates.custom.inmail.subject = res.ai_inmail_subject || "";
     templates.custom.inmail.body = res.ai_inmail_body || "";
     templates.custom.inmail.prompts = { ...(res.ai_prompts_inmail || {}) };
+    // Nothing saved yet: the built-in template is shown, and is what runs.
+    postList = shared.postTemplateList(res[shared.POST_LIST_KEY]);
+    templates.post = Object.fromEntries(postList.map((t) =>
+      [t.id, shared.postTemplate(t.id, res[shared.postTemplateKey(t.id)]) || blankTemplate()]));
 
     render();
     setStatus(res.enabled ? "Ready" : "Disabled");
@@ -379,12 +466,79 @@ for (const el of modeEls) {
   });
 }
 
-for (const tab of tabEls) {
-  tab.addEventListener("click", () => {
-    kind = tab.dataset.kind === "inmail" ? "inmail" : "connect";
-    render();
-  });
+tplSelectEl.addEventListener("change", () => {
+  const wanted = tplSelectEl.value || "";
+  const isPost = wanted.startsWith("post_") && postList.some((t) => t.id === wanted.slice(5));
+  kind = wanted === "inmail" || isPost ? wanted : "connect";
+  render();
+});
+
+// A name not yet in the list: "New template", "New template 2", ...
+function freshPostName() {
+  const taken = new Set(postList.map((t) => t.name.toLowerCase()));
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? "New template" : `New template ${n}`;
+    if (!taken.has(name.toLowerCase())) return name;
+  }
 }
+
+// Adding and deleting are saved at once, so the Outreach menu on LinkedIn
+// always shows the same list as this drop-down.
+tplNewBtn.addEventListener("click", async () => {
+  if (postList.length >= shared.POST_LIST_MAX) return;
+  const id = "t" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  postList.push({ id, name: freshPostName() });
+  const starter = shared.POST_STARTER;
+  templates.post[id] = { subject: starter.subject, body: starter.body, prompts: { ...starter.prompts } };
+  kind = "post_" + id;
+  shownTags = "";
+  render();
+  tplNameEl.focus();
+  tplNameEl.select();
+  await saveAndShow();
+});
+
+let deleteArmed = null;
+function resetDeleteButton() {
+  clearTimeout(deleteArmed);
+  deleteArmed = null;
+  tplDeleteBtn.textContent = "Delete";
+}
+
+// The first click asks, the second one deletes.
+tplDeleteBtn.addEventListener("click", async () => {
+  const entry = postEntry();
+  if (!entry || postList.length <= 1) return;
+  if (!deleteArmed) {
+    tplDeleteBtn.textContent = "Really delete?";
+    deleteArmed = setTimeout(resetDeleteButton, 4000);
+    return;
+  }
+  const index = postList.indexOf(entry);
+  postList.splice(index, 1);
+  delete templates.post[entry.id];
+  deletedPostIds.add(entry.id);
+  kind = "post_" + postList[Math.min(index, postList.length - 1)].id;
+  shownTags = "";
+  render();
+  await saveAndShow();
+});
+
+tplNameEl.addEventListener("input", () => {
+  const entry = postEntry();
+  if (!entry) return;
+  entry.name = tplNameEl.value;
+  renderSelect();
+});
+
+// An empty name would leave a blank line in the Outreach menu.
+tplNameEl.addEventListener("blur", () => {
+  const entry = postEntry();
+  if (!entry) return;
+  entry.name = shared.postTemplateName(entry.name) || "Untitled";
+  tplNameEl.value = entry.name;
+  renderSelect();
+});
 
 tplEl.addEventListener("input", () => {
   current().body = tplEl.value;
@@ -434,7 +588,11 @@ enabledEl.addEventListener("change", () => {
 });
 
 exampleBtn.addEventListener("click", () => {
-  const example = EXAMPLES[getMode()][kind];
+  // For a post template, the example is its built-in text, or the starter
+  // text for one you added yourself.
+  const example = postId()
+    ? shared.postTemplate(postId()) || shared.POST_STARTER
+    : EXAMPLES[getMode()][kind];
   const tpl = current();
   tpl.subject = example.subject || "";
   tpl.body = example.body;

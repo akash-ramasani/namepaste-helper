@@ -598,37 +598,35 @@
       animation: tooltipPop 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
     /* Tabs inside the template card */
-    .tabs {
+    /* Which template is on screen, with the buttons to add and remove one */
+    .tpl-picker {
       display: flex;
-      gap: 4px;
-      padding: 3px;
-      background: var(--accent-soft);
-      border-radius: 8px;
+      align-items: center;
+      gap: 10px;
       margin-bottom: 8px;
     }
 
-    .tab {
+    .tpl-picker select {
       flex: 1;
-      height: 26px;
-      border: none;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--text-sub);
-      font-family: inherit;
-      font-size: 11px;
+      min-width: 0;
       font-weight: 600;
-      cursor: pointer;
-      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
-    .tab:hover {
-      color: var(--accent);
+    .action-link.danger {
+      color: #b42318;
     }
 
-    .tab.active {
-      background: #ffffff;
-      color: var(--accent);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    .action-link[hidden] {
+      display: none;
+    }
+
+    #tplNameRow {
+      margin-bottom: 8px;
+    }
+
+    #tplNameRow .field-label {
+      margin-top: 0;
+      margin-bottom: 4px;
     }
 
     select.input-text {
@@ -689,6 +687,7 @@
     #subject {
       margin: 0 0 6px 0;
     }
+
   </style>
 </head>
 
@@ -775,16 +774,25 @@
           <button class="action-link" id="example">+ Load Example</button>
         </div>
       </div>
-      <div class="tabs" role="tablist" aria-label="Template for">
-        <button class="tab active" role="tab" data-kind="connect" aria-selected="true">Connection note</button>
-        <button class="tab" role="tab" data-kind="inmail" aria-selected="false">InMail</button>
+      <div class="tpl-picker">
+        <select id="tplSelect" class="input-text" aria-label="Template"></select>
+        <button class="action-link" id="tplNew" title="Add a template of your own to the Outreach menu">+ New</button>
+        <button class="action-link danger" id="tplDelete" title="Remove this template from the Outreach menu"
+          hidden>Delete</button>
+      </div>
+      <!-- Only for the templates of the Outreach button under a post -->
+      <div id="tplNameRow" hidden>
+        <label class="field-label" for="tplName">Name in the Outreach menu</label>
+        <input type="text" id="tplName" class="input-text" maxlength="30" autocomplete="off"
+          placeholder="e.g. Investor" />
       </div>
       <input type="text" id="subject" class="input-text" maxlength="200" autocomplete="off"
         placeholder="Subject line" aria-label="InMail subject line" hidden />
       <textarea id="tpl" maxlength="3000" placeholder="e.g. Hi {FirstName}, let's connect!"
         style="min-height: 60px; overflow-y: hidden;"></textarea>
       <div class="hint" id="aiHint" hidden>Type <b>{AI1}</b>, <b>{AI2}</b>... where the AI should write, then say
-        below what each one should be. It reads the person's profile. The rest is sent exactly as you wrote it.</div>
+        below what each one should be. It reads <span id="aiHintSource">the person's profile</span>. The rest is sent
+        exactly as you wrote it.</div>
       <!-- Custom (AI): one prompt box per {AI} tag in the template -->
       <div id="aiPrompts"></div>
       <div class="btn-group">

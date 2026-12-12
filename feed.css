@@ -1,0 +1,111 @@
+/* The Outreach button under each post, next to Send, and its template menu.
+   Colours match the popup and the mood buttons on the messaging page. */
+.namepaste-post-btn {
+  flex: 0 0 auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 4px;
+  padding: 5px 10px;
+  background: #ffffff;
+  border: 1px solid #e0e0e0;
+  border-radius: 9999px;
+  color: #5e5e5e;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: inherit;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.namepaste-post-btn:hover,
+.namepaste-post-btn[aria-expanded="true"] {
+  background: #eef3f8;
+  border-color: #0a66c2;
+  color: #0a66c2;
+}
+
+.namepaste-post-btn:focus-visible,
+.namepaste-post-menu-item:focus-visible {
+  outline: 2px solid #0a66c2;
+  outline-offset: 1px;
+}
+
+.namepaste-post-btn.loading {
+  background: #0a66c2;
+  border-color: #0a66c2;
+  color: #ffffff;
+  cursor: wait;
+}
+
+.namepaste-post-btn-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.namepaste-post-menu {
+  position: fixed;
+  z-index: 2147483646;
+  width: 240px;
+  box-sizing: border-box;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #dddddd;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  font-family: Arial, sans-serif;
+  color: #111111;
+}
+
+.namepaste-post-menu-title {
+  padding: 2px 6px 6px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #5e5e5e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Scrolls when you have many templates. */
+.namepaste-post-menu-list {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.namepaste-post-menu-item {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: #111111;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.namepaste-post-menu-item:hover,
+.namepaste-post-menu-item:focus-visible {
+  background: #eef3f8;
+  color: #0a66c2;
+}
+
+.namepaste-post-menu-note {
+  margin-top: 4px;
+  padding: 6px 6px 2px 6px;
+  border-top: 1px solid #eeeeee;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #5e5e5e;
+}

@@ -287,6 +287,23 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     return true;
   }
 
+  // The button under a post in the feed.
+  if (req.type === "NAMEPASTE_POST_OUTREACH") {
+    const started = startPostOutreach(req, sender);
+    postJobsSaved = started.then(() => { }, () => { });
+    started.then(
+      sendResponse,
+      (e) => sendResponse({ ok: false, reason: "exception", error: String(e) })
+    );
+    return true;
+  }
+
+  // A profile page asks once, on loading, whether a post job is waiting for it.
+  if (req.type === "NAMEPASTE_POST_CLAIM") {
+    claimPostJob(sender).then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
+
   // Asked right before Send is clicked, so Stop also cancels the current profile.
   if (req.type === "NAMEPASTE_ANY_BATCH_RUNNING") {
     (async () => {
@@ -303,6 +320,61 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     })();
     return true;
   }
+});
+
+// ============================================================
+// Outreach from a post in the feed. The feed page sends the post
+// and the chosen template; this opens the author's profile in a
+// new tab and keeps the job until that tab asks for it. The job
+// is tied to the tab's id, so no other page can pick it up.
+// ============================================================
+
+const POST_JOB_PREFIX = "post_job_";
+const POST_JOB_MAX_AGE_MS = 2 * 60 * 1000;
+// Resolves once the newest job is saved, so a tab never asks too early.
+let postJobsSaved = Promise.resolve();
+
+async function startPostOutreach(req, sender) {
+  const url = String(req.profileUrl || "").match(/^https:\/\/www\.linkedin\.com\/in\/[^/?#]+/i);
+  const templateId = String(req.templateId || "");
+  const authorName = String(req.authorName || "").trim().slice(0, 200);
+  const postText = String(req.postText || "").trim().slice(0, 6000);
+  if (!url || !authorName || !NamePasteShared.POST_ID_RE.test(templateId)) {
+    return { ok: false, reason: "bad_post" };
+  }
+
+  const from = sender?.tab;
+  const tab = await chrome.tabs.create({
+    url: url[0] + "/",
+    active: true,
+    ...(from ? { windowId: from.windowId, index: from.index + 1, openerTabId: from.id } : {})
+  });
+  await chrome.storage.session.set({
+    [POST_JOB_PREFIX + tab.id]: {
+      templateId,
+      authorName,
+      postText,
+      createdAt: Date.now()
+    }
+  });
+  return { ok: true };
+}
+
+async function claimPostJob(sender) {
+  const tabId = sender?.tab?.id;
+  if (tabId == null) return { ok: true, job: null };
+  await postJobsSaved;
+  const key = POST_JOB_PREFIX + tabId;
+  const job = (await chrome.storage.session.get(key))[key];
+  if (!job) return { ok: true, job: null };
+  // A job is used once: reloading the tab must not write the message again.
+  await chrome.storage.session.remove(key);
+  if (Date.now() - job.createdAt > POST_JOB_MAX_AGE_MS) return { ok: true, job: null };
+  return { ok: true, job };
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session.remove(POST_JOB_PREFIX + tabId).catch(() => { });
 });
 
 chrome.runtime.onStartup.addListener(() => {

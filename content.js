@@ -509,7 +509,7 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
         if (/^(about|…|\.\.\.|(…\s*)?(see )?(more|less))$/i.test(line)) continue;
         lines.push(line);
       }
-      return lines.join("\n").slice(0, 1500);
+      return lines.join("\n").slice(0, 2600);
     }
 
     function findExperienceSection() {
@@ -588,6 +588,69 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
 
       scrollers.forEach((s, i) => { s.scrollTop = startTops[i]; });
       await sleep(400);
+      return lines;
+    }
+
+    function findEducationSection() {
+      const heading = queryAllDeep("main h2, [role='main'] h2").find(
+        (h) => /^(education ?){1,2}$/.test(low(h.textContent))
+      );
+      return heading?.closest("section") || null;
+    }
+
+    function readEducationLines() {
+      const section = findEducationSection();
+      if (!section) return [];
+      const out = [];
+      for (const raw of (section.innerText || "").split("\n")) {
+        const line = norm(raw).slice(0, 300);
+        if (!line || line === out[out.length - 1]) continue;
+        if (/^(education|…|\.\.\.|(…\s*)?(see )?more|show all.*)$/i.test(line)) continue;
+        out.push(line);
+        if (out.length >= 30) break;
+      }
+      return out;
+    }
+
+    // Education sits below Experience and loads the same way, on scrolling.
+    // Many profiles have none, so this gives up quickly and is never an error.
+    async function loadEducationLines() {
+      let lines = readEducationLines();
+      if (lines.length) return lines;
+
+      const scrollers = findScrollers();
+      const startTops = scrollers.map((s) => s.scrollTop);
+      const deadline = Date.now() + 8000;
+      let waitsAtBottom = 0;
+
+      while (!lines.length && Date.now() < deadline && waitsAtBottom < 4) {
+        const section = findEducationSection();
+        if (section) {
+          section.scrollIntoView({ block: "center" });
+        } else {
+          let moved = false;
+          for (const s of scrollers) {
+            if (s.scrollHeight <= s.clientHeight + 5) continue; // does not scroll
+            if (s.scrollTop + s.clientHeight < s.scrollHeight - 5) {
+              s.scrollTop += 700;
+              moved = true;
+            }
+          }
+          if (!moved) waitsAtBottom++;
+          window.dispatchEvent(new Event("scroll"));
+        }
+        await sleep(300);
+        lines = readEducationLines();
+      }
+
+      if (lines.length) {
+        await sleep(300);
+        const settled = readEducationLines();
+        if (settled.length) lines = settled;
+      }
+
+      scrollers.forEach((s, i) => { s.scrollTop = startTops[i]; });
+      await sleep(300);
       return lines;
     }
 
@@ -1489,7 +1552,9 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
       no_message_button: "No Message button found",
       message_box_not_found: "The message box did not open",
       message_box_not_confirmed: "Could not confirm the message box is for this person",
-      message_box_not_empty: "The message box already has text"
+      message_box_not_empty: "The message box already has text",
+      post_author_mismatch: "This profile is not the person who wrote the post",
+      no_post_template: "That template is empty or was removed. Check it in NamePaste Helper"
     };
 
     function failText(reason) {
@@ -1504,17 +1569,22 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
 
     // What the AI is shown about the person. Experience loads only after
     // scrolling, so this takes a moment.
-    async function readProfileForAi(target, needExperience) {
+    async function readProfileForAi(target, needExperience, withEducation) {
       const headline = getHeadline();
       step("loading Experience");
       const experienceLines = await loadExperienceLines();
+      let educationLines = [];
+      if (withEducation) {
+        step("loading Education");
+        educationLines = await loadEducationLines();
+      }
       // The header can take a moment to redraw after scrolling back up.
       if (!(await waitFor(() => isStillTarget(target), "profile-header", 3000))) {
         return { ok: false, reason: "profile_changed" };
       }
       if (needExperience && !experienceLines.length) return { ok: false, reason: "no_experience" };
       const about = await readAbout();
-      return { ok: true, headline, about, experienceLines };
+      return { ok: true, headline, about, experienceLines, educationLines };
     }
 
     // kind is "connect" (the invitation note) or "inmail".
@@ -1580,7 +1650,7 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
       } else if (tags.length) {
         // Your own text stays as written. The AI writes only the {AI1},
         // {AI2}... parts, each from its own prompt.
-        const read = await readProfileForAi(target, false);
+        const read = await readProfileForAi(target, false, true);
         if (!read.ok) return read;
 
         step("asking the AI");
@@ -1590,7 +1660,8 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
           kind: inmail ? "inmail" : "connect",
           profile: {
             fullName, firstName,
-            headline: read.headline, about: read.about, experienceLines: read.experienceLines
+            headline: read.headline, about: read.about,
+            experienceLines: read.experienceLines, educationLines: read.educationLines
           },
           template: tpl,
           prompts: (inmail ? cfg.ai_prompts_inmail : cfg.ai_prompts_connect) || {}
@@ -1678,6 +1749,111 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
         );
       } else {
         showToast(`${failText(res.reason)}. The message is copied: paste it yourself.`, 8000);
+      }
+    }
+
+    // ---- Outreach from a post in the feed ----
+    // The button under a post opens the author's profile in a new tab and
+    // leaves a job for that tab with the post and the chosen template. This
+    // runs there: it reads the profile, has the AI write the template's
+    // {AI} parts from the post and the profile, and fills in the message box.
+    // Like the InMail button, it never sends.
+
+    async function buildPostMessage(job) {
+      const shared = NamePasteShared;
+      const key = shared.postTemplateKey(job.templateId);
+      const cfg = await storageGet({ enabled: true, [key]: null, [shared.POST_LIST_KEY]: null });
+      if (!cfg.enabled) return { ok: false, reason: "disabled" };
+
+      // The template may have been renamed or removed since the menu was drawn.
+      const entry = shared.postTemplateList(cfg[shared.POST_LIST_KEY]).find((t) => t.id === job.templateId);
+      const tpl = entry ? shared.postTemplate(job.templateId, cfg[key]) : null;
+      if (!tpl) return { ok: false, reason: "no_post_template" };
+      job.label = entry.name;
+
+      // The tab has only just opened, so the name may not be drawn yet.
+      const fullName = (await waitFor(getConfirmedProfileName, "profile-name", 20000, 250)) || "";
+      const firstName = firstNameFromFull(fullName);
+      const slug = currentSlug();
+      if (!fullName || !firstName || !slug) return { ok: false, reason: "no_profile_name" };
+      // The message is about this person's post, so it must be their profile.
+      if (!sameName(fullName, job.authorName)) return { ok: false, reason: "post_author_mismatch" };
+
+      const target = { fullName, slug, confirmed: false, titleName: nameFromTitle() };
+
+      if (!shared.findTags(tpl.subject, tpl.body).length) {
+        const message = buildMessage(tpl.body, fullName).message;
+        const subject = buildMessage(tpl.subject, fullName).message;
+        if (/\{\s*\w+\s*\}/.test(message) || /\{\s*\w+\s*\}/.test(subject)) {
+          return { ok: false, reason: "unfilled_placeholder" };
+        }
+        if (!message) return { ok: false, reason: "empty_message" };
+        return { ok: true, message, subject, target };
+      }
+
+      showToast(`${job.label} message: reading the profile...`, 60000);
+      const read = await readProfileForAi(target, false, true);
+      if (!read.ok) return read;
+
+      step("asking the AI");
+      showToast(`${job.label} message: writing...`, 120000);
+      const reply = await sendToBackground({
+        type: "NAMEPASTE_GENERATE",
+        kind: "inmail",
+        profile: {
+          fullName, firstName,
+          headline: read.headline, about: read.about,
+          experienceLines: read.experienceLines, educationLines: read.educationLines
+        },
+        template: { subject: tpl.subject, body: tpl.body },
+        prompts: tpl.prompts,
+        post: { text: job.postText }
+      });
+      if (!reply.ok) return reply;
+      if (!isStillTarget(target)) return { ok: false, reason: "profile_changed" };
+      if (!reply.message) return { ok: false, reason: "empty_message" };
+      return { ok: true, message: reply.message, subject: reply.subject || "", target };
+    }
+
+    async function runPostOutreach(job) {
+      const built = await buildPostMessage(job);
+      if (!built.ok) {
+        showToast(failDetail(built), 10000);
+        return built;
+      }
+
+      await copyToClipboard(built.message);
+      const res = await runInMailFlow(built);
+      if (res.ok) {
+        showToast(
+          res.subjectSkipped
+            ? `${job.label} message filled (this box has no subject line). Check it, then send.`
+            : `${job.label} message filled. Check it, then send.`,
+          6000
+        );
+      } else {
+        showToast(`${failText(res.reason)}. The message is copied: paste it yourself.`, 10000);
+      }
+      return res;
+    }
+
+    // Asked once per page load. Only the tab the feed button opened gets a job.
+    async function claimPostJob() {
+      if (!shouldShowButton()) return;
+      const res = await sendToBackground({ type: "NAMEPASTE_POST_CLAIM" });
+      const job = res?.ok ? res.job : null;
+      if (!job || !job.templateId) return;
+      job.label = "Outreach";
+
+      const buttons = Array.from(document.querySelectorAll(`#${UI_ID} button`));
+      for (const b of buttons) b.disabled = true;
+      try {
+        await runPostOutreach(job);
+      } catch (e) {
+        error("Post outreach failed", e);
+        showToast(isExtensionContextInvalid(e) ? failText("refresh_required") : "Script error", 8000);
+      } finally {
+        for (const b of buttons) b.disabled = false;
       }
     }
 
@@ -2100,6 +2276,7 @@ if (typeof window.__NAMEPASTE_HELPER_ALIVE__ === "function" && window.__NAMEPAST
       observeUrlChanges();
       exposeDebugApi();
       updatePreview().catch(() => { });
+      claimPostJob().catch(() => { });
     }
 
     boot();
